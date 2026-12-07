@@ -608,8 +608,7 @@ async fn tampering_a_single_byte_deep_in_a_large_body_is_still_detected() {
 /// under real concurrent access, not merely under the sequential reuse
 /// `replayed_signature_is_rejected_on_second_use` above exercises. Adapted from a pattern audited
 /// in `example/simply_ip_exporter/tests/integration.rs`
-/// (`two_concurrent_identical_signed_requests_only_one_succeeds`, 2026-08-17 cross-project test
-/// audit — see `AGENT_NOTES.MD`): fire both through `tokio::join!` against the same shared-state
+/// (`two_concurrent_identical_signed_requests_only_one_succeeds`): fire both through `tokio::join!` against the same shared-state
 /// router (cloning `Router` clones a handle to the same `Arc`-backed state, not a private copy).
 #[tokio::test]
 async fn two_concurrent_replays_of_the_same_signature_only_one_succeeds() {

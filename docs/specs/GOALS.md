@@ -24,6 +24,6 @@ The daemon connects these networks at the application layer. It parses and appli
 
 Use documentation-only addresses such as `192.0.2.10`, `198.51.100.20`, and `203.0.113.30`, and reserved domains such as `vault-site-a.example.test`. Keep production endpoints, addresses, and credentials out of documentation.
 
-## Agent Skill
+## Agent Skill & Index
 
-See [`.agents/skills/use-ip-sync/SKILL.md`](.agents/skills/use-ip-sync/SKILL.md) for the in-repo operational skill covering `CANONICAL_V1` signing, `OriginalUri`, API endpoints, curated feed configs, and SSRF/anti-bogon guardrails.
+See [`.agents/skills/use-ip-sync/SKILL.md`](../../.agents/skills/use-ip-sync/SKILL.md) for the in-repo operational skill covering `CANONICAL_V1` signing, `OriginalUri`, API endpoints, curated feed configs, and SSRF/anti-bogon guardrails, and [`docs/INDEX.md`](../INDEX.md) for the full documentation map.

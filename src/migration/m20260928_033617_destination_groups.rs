@@ -2,8 +2,7 @@
 //! a new parent resource, `destination_groups`: the cron schedule, target group name, target
 //! vaults, ingestion mode, and (new) `skip_bogon_filtering` policy move up to the group, which can
 //! now own 1-to-N feeds that are fetched concurrently and pushed as one aggregated, deduplicated
-//! batch (`jobs::external_ingestion`). See `AGENT_NOTES.MD`'s corresponding session entry for the
-//! full rationale.
+//! batch (`jobs::external_ingestion`) per [`AGENT.MD`](../../AGENT.MD) §3.A.
 //!
 //! # Data migration, not just a structural rename
 //!

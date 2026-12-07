@@ -10,7 +10,7 @@ cargo clippy --all-targets -- -D warnings
 
 test_log="$(mktemp "${TMPDIR:-.}/simply_ip_sync-tests.XXXXXX")"
 trap 'rm -f "$test_log"' EXIT
-cargo test "$@" 2>&1 | tee "$test_log"
+cargo test --locked "$@" 2>&1 | tee "$test_log"
 awk '
     /^test result:/ {
         seen = 1
@@ -24,4 +24,6 @@ awk '
     }
 ' "$test_log"
 cargo audit --deny warnings
-bash -n scripts/test_e2e.sh
+bash -n scripts/test_e2e.sh scripts/verify_req_traceability.sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile tests_blackbox/*.py
+./scripts/verify_req_traceability.sh

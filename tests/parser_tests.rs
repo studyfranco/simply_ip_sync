@@ -1,6 +1,6 @@
 //! Black-box tests for the `FeedParser` engine, driven only through the public `parsers` API.
 //!
-//! Two feeds referenced in `AGENT_NOTES.MD` are rate-limited/archived and unsuitable for a test
+//! Two external feeds referenced during parser design are rate-limited/archived and unsuitable for a test
 //! that runs on every `cargo test`: `StopForumSpam`'s IPv6 list (`listed_ip_30_ipv6.zip`) and
 //! Spamhaus's DROP v6 list (`drop_v6.json`). Both were fetched once during development to inspect
 //! their real wire format (recorded in the doc comments below); the tests here build local

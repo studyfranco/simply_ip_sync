@@ -3,11 +3,13 @@
 An index of every `.rs` file in `src/`, written for someone (or something) arriving cold and
 needing to know where a change belongs before making it.
 
-> Companion documents: `AGENT.MD` (architectural and security ruleset), `SCHEMA.MD` (database
-> schema), `RBAC_MODEL.md` (normative authorization specification), `API_REFERENCE.md` (exhaustive
-> per-endpoint HTTP API catalog — method/path/aliases, RBAC guard, query parameters, request/
-> response payload shapes, generated directly from `src/api/*.rs` and `src/lib.rs`'s route table),
-> `AGENT_NOTES.MD` (session worklog).
+> Companion documents: [`AGENT.MD`](../../AGENT.MD) (architectural and security ruleset),
+> [`docs/INDEX.md`](../INDEX.md) (navigation hub), [`docs/specs/GOALS.md`](../specs/GOALS.md) &
+> [`docs/specs/FEATURES.md`](../specs/FEATURES.md) (`REQ-001`..`REQ-015`),
+> [`docs/contracts/SCHEMA.MD`](../contracts/SCHEMA.MD) (database schema),
+> [`docs/contracts/RBAC_MODEL.md`](../contracts/RBAC_MODEL.md) (normative authorization specification),
+> [`docs/contracts/API_REFERENCE.md`](../contracts/API_REFERENCE.md) (HTTP API catalog), and
+> [`docs/contracts/UI_CONTRACT.md`](../contracts/UI_CONTRACT.md) (Breeze Dark dashboard contract).
 
 ---
 
@@ -32,8 +34,7 @@ the API (RBAC §5), so this is the only moment they are ever knowable again.
 The `TRUSTED_PROXIES` boot log reads `state.trusted_proxies` (not a second, independently-built
 `TrustedProxies`) deliberately — a second instance would carry its own resolution cache, so
 priming it would warm a cache nothing on the request path ever reads from. This is a considered
-divergence from `simply_ip_vault`'s own `main.rs`, which does construct two instances (see
-`AGENT_NOTES.MD`).
+divergence from `simply_ip_vault`'s own `main.rs`, which constructs two instances.
 
 ### `src/lib.rs` — router assembly and the crate's public surface
 
@@ -180,13 +181,13 @@ build their request URL through `join_endpoint(base, path)` — plain string con
 trimming `base`'s trailing slash(es), **not** `base.join(path)`: a leading-slash argument to
 `Url::join` is an RFC 3986 §5.3 absolute-path reference and silently discards `base`'s entire path,
 which previously dropped a reverse-proxy subpath (`target_url: https://proxy.example.test/direct/ip_vault/`)
-from every outbound request, landing at the domain root instead — see AGENT_NOTES.MD Session 19
-and `tests/security_tests.rs`'s `*_preserves_a_reverse_proxy_subpath_in_target_url` tests. The
+from every outbound request, landing at the domain root instead — see
+`tests/security_tests.rs`'s `*_preserves_a_reverse_proxy_subpath_in_target_url` tests. The
 **signed** target is a separate, bare literal (`RECORDS_BATCH_PATH`/`IPS_PATH`), never `url.path()`
 from the joined URL: `target_url`'s own subpath belongs in the request (so it reaches the proxy)
 but must never be signed, since a correctly-nested remote `simply_ip_vault` can only be reached
 at all if its proxy strips that subpath before forwarding — the vault's own `signed_target` then
-verifies against the bare path. See AGENT_NOTES.MD Session 20.
+verifies against the bare path.
 
 ### `src/scheduler.rs` — in-process cron scheduler
 
@@ -280,8 +281,7 @@ the test tool risking testing something subtly different from what a real schedu
 feed's fetch+parse that completes but yields **zero** items is deliberately reported as `PARTIAL`
 for that feed, not `SUCCESS` — this pipeline re-fetches a feed's full content every run (not an
 incremental diff), so genuinely zero entries is anomalous and is exactly what an HTML
-error/captive-portal page served with `200 OK` looks like to `REGEX_LINE`. See AGENT_NOTES.MD
-Session 22. `vault_sync.rs`: delta fetch (including tombstones) → bogon filter (unless
+error/captive-portal page served with `200 OK` looks like to `REGEX_LINE`. `vault_sync.rs`: delta fetch (including tombstones) → bogon filter (unless
 `vault_sync_tasks.skip_bogon_filtering`, applied to the delta's `target_address` set the same way
 as the ingestion side) → chunk → push, `last_sync_at` only advances when **every** target
 succeeds — zero *new* delta records is routine here on any run *after* the first (it is an
@@ -293,8 +293,7 @@ the existing `bogons_removed` message instead) has nothing to be incremental abo
 reported `PARTIAL` with an explanatory message instead of a bare `SUCCESS` — the far more common
 real cause than a genuinely empty source group is `source_group_name` not matching anything on the
 source vault at all (a typo or a case mismatch, matched case-sensitively there), which otherwise
-produces an indistinguishable `SUCCESS`/`0 items_processed`/no-error result forever. See
-AGENT_NOTES.MD Session 24. Both `run` functions are plain `(&AppState, Uuid) ->
+produces an indistinguishable `SUCCESS`/`0 items_processed`/no-error result forever. Both `run` functions are plain `(&AppState, Uuid) ->
 Result<JobSummary, AppError>`, callable identically from `scheduler.rs` and from the
 manual-trigger HTTP handlers (both of which claim the concurrency guard above before calling in).
 
@@ -333,14 +332,13 @@ suites mint keys directly against the database.
 - **`sources.rs`** — `destination_groups` CRUD, target-vault mapping, `trigger_destination_group`,
   plus child-feed (`external_sources`) `create_feed`/`update_feed`/`delete_feed` nested under a
   group (every guard here resolves to the *owning group's* `RESOURCE_DESTINATION_GROUP` permission
-  row via `load_feed_in_group` — a feed carries no RBAC of its own, see `RBAC_MODEL.md`), and
+  row via `load_feed_in_group` — a feed carries no RBAC of its own, see `docs/contracts/RBAC_MODEL.md`), and
   `test_fetch_external_source` (`POST /api/sources/test-fetch`, `can_manage_sources`/Master via
   `guard_resource_creation`) — a read-only dry-run of `jobs::external_ingestion::fetch_and_parse`
   against values that have never been saved (no `id`, no persistence, no `sync_logs`/`audit_logs`
   row), so the WebUI's "Test Fetch" button can validate a feed URL/parser config before `Create`
   is even clicked. Response mirrors `trigger_destination_group`'s `200`-with-status-field shape
-  (`SUCCESS`/`PARTIAL`/`FAILED`) rather than mapping a feed/network failure to an HTTP error — see
-  AGENT_NOTES.MD Session 22. `validate_feed_parser` calls `parsers::json_path::validate_config` for
+  (`SUCCESS`/`PARTIAL`/`FAILED`) rather than mapping a feed/network failure to an HTTP error. `validate_feed_parser` calls `parsers::json_path::validate_config` for
   `JSON_PATH` feeds, rejecting a missing/malformed `target_address` selector with `400` at save
   time rather than discovering it later as a `FAILED` sync log entry.
 - **`sync_tasks.rs`** — `vault_sync_tasks` CRUD, target-vault mapping, `trigger_vault_sync_task`.
@@ -372,8 +370,8 @@ exists — target vaults are now a group-level concept.
 
 ## `src/migration/` — schema migrations
 
-Named `m<YYYYMMDD>_<NNNNNN>_<name>.rs` — an 8-digit authoring date, a 6-digit zero-padded sequence
-number (disambiguates same-day migrations; not a literal time-of-day), and a short description.
+Named `m<YYYYMMDD>_<HHMMSS>_<migration_name>.rs` (or a 6-digit zero-padded sequence for same-day
+migrations) — an 8-digit authoring date, a 6-digit timestamp/sequence, and a short description.
 `src/migration/mod.rs`'s registration order must match filename order — see `AGENT.MD`'s "SeaORM
 Migration Standards" section for the full rule and the audit-attribution-`NOT NULL` pattern below.
 
@@ -410,12 +408,12 @@ boot/polling on `destination_groups` and `vault_sync_tasks`, temporal indexes (`
 | File | Owns |
 | :--- | :--- |
 | `common/mod.rs` | Shared harness: in-memory DB + pinned Master, `insert_key` (mints credentials directly against the database), `sign`/`signed_request` (real `CANONICAL_V1` signing), and `MockVault` — a **stateful** stand-in for a remote `simply_ip_vault` that actually stores records behind `GET /api/ips` + `POST /api/records/batch`, so a test can assert what the target *converged on* (distinct counts, canonical dedup, tombstone flags) rather than only what the engine asked for. Mirrors two real contract details the tests turn on: `since` is an OR across `last_seen_at` and (when `include_deleted`) a tombstone's `deleted_at`, and a soft delete never touches `last_seen_at` |
-| `security_tests.rs` | Inbound HMAC verification, replay, `bound_ips`, outbound signature generation against a `wiremock`-mocked vault (including a `target_url` with a reverse-proxy subpath, on both the push and delta-fetch sides, mutation-tested against the `Url::join` leading-slash bug it regresses — see AGENT_NOTES.MD Session 19), and trusted-proxy `X-Forwarded-For` handling (permitted when forwarded through a trusted peer, never a `bound_ips` bypass from an untrusted one) |
+| `security_tests.rs` | Inbound HMAC verification, replay, `bound_ips`, outbound signature generation against a `wiremock`-mocked vault (including a `target_url` with a reverse-proxy subpath, on both the push and delta-fetch sides, mutation-tested against the `Url::join` leading-slash bug it regresses), and trusted-proxy `X-Forwarded-For` handling (permitted when forwarded through a trusted peer, never a `bound_ips` bypass from an untrusted one) |
 | `parser_tests.rs` | `REGEX_LINE`/`JSON_PATH` black-box behavior through the public `parsers` API, local fixtures reproducing StopForumSpam's ZIP and Spamhaus's JSONL feed shapes (both inspected against the real downloads) via `tempfile::tempdir()` for automatic cleanup, and HTML-masquerading-as-a-feed fixtures (block page, captive portal, a large synthetic body) |
 | `chunking_tests.rs` | Batch chunking never exceeds `MAX_BATCH_SIZE` at any boundary |
 | `api_validation_tests.rs` | Malformed `cron_schedule` on `POST`/`PATCH` for both `/api/destination-groups` and `/api/sync-tasks` is rejected with `400` before any database write; `CreateDestinationGroupPayload`/`CreateFeedPayload` shape validation (no `source_url` at the group level, `JSON_PATH` feed config validated via `parsers::json_path::validate_config`) |
 | `external_ingestion_tests.rs` | Per-target `target_group_name` override; HTML-masquerade-as-200 via both parser types; gzip-compressed response decompression; a slow/hung target aborted by the client's own timeout rather than hanging; the `try_start_job` concurrency guard exercised directly; concurrent multi-feed fetch and aggregation (dedup across feeds); the `all_feeds_failed` regression (every configured feed hard-failing reports `FAILED`, not `PARTIAL`) |
-| `source_test_fetch_tests.rs` | `POST /api/sources/test-fetch`: RBAC (`can_manage_sources`/Master required, a bare key rejected), each response outcome (`SUCCESS`/`PARTIAL`/`FAILED`, an unknown `parser_type` as `400` instead), `sample`/`truncated`/`total_extracted` with a 75-record feed against the 50-entry cap, a configured custom header actually reaching the mocked feed, and that nothing is ever persisted (`external_sources` row count and `audit_logs` row count both unchanged). Two of its `JSON_PATH` fixtures (`ipVersion=4` and `ipVersion=6`) are trimmed, real responses from AbuseIPDB's own blacklist endpoint, fetched once during development — never hit that endpoint from an automated test, per AGENT.MD's "local fixtures... never against the live rate-limited source" rule — see AGENT_NOTES.MD Session 22 |
+| `source_test_fetch_tests.rs` | `POST /api/sources/test-fetch`: RBAC (`can_manage_sources`/Master required, a bare key rejected), each response outcome (`SUCCESS`/`PARTIAL`/`FAILED`, an unknown `parser_type` as `400` instead), `sample`/`truncated`/`total_extracted` with a 75-record feed against the 50-entry cap, a configured custom header actually reaching the mocked feed, and that nothing is ever persisted (`external_sources` row count and `audit_logs` row count both unchanged). Two of its `JSON_PATH` fixtures (`ipVersion=4` and `ipVersion=6`) are trimmed, real responses from AbuseIPDB's own blacklist endpoint, fetched once during development — never hit that endpoint from an automated test, per `AGENT.MD`'s "local fixtures... never against the live rate-limited source" rule |
 | `vault_sync_tests.rs` | Tombstone propagation through a full fetch→push cycle; `last_sync_at` only advances on total success; multi-vault fan-out and partial-failure resilience; per-target `target_group_name` override; a slow/hung target vault aborted on the push path specifically; multi-page delta paging (15,001 records / 4 pages); pre-push bogon filtering strips reserved addresses from a delta unless `skip_bogon_filtering` opts out; a task's first-ever sync fetching zero raw records is `PARTIAL` with an explanatory message (most likely cause: a `source_group_name` mismatch), while the identical zero-new-records result on any later sync stays a silent `SUCCESS`. Plus the high-volume two-vault convergence scenario (`test_inter_vault_sync_high_volume_partial_overlap`): 1,000-record groups with a 500-record partial overlap converging to 1,500 distinct rows against a stateful `MockVault`, then a differential second pass delivering exactly 200 tombstones + 100 additions |
 | `live_feed_ingestion_tests.rs` | Feed parser and full ingestion pipeline tests against local fixtures. |
 | `rbac_model_compliance.rs` | One test per `RBAC_MODEL.md` rule/section, named `r1_`…`r7_`/`s3_`…`s7_` so `scripts/verify_convergence.sh` can mechanically confirm every rule has coverage; `s5_`/`s7_` additionally carry an `ADVERSARIAL(§N)` raw-SQL test proving the guarantee holds against a writer that bypasses the application, not only a cooperative one. Plus `can_sync` manual-trigger allow/403, a 2-way concurrent-delete regression test, and the unauthenticated-request-never-reaches-a-handler check. `insert_source()` builds a destination-group + feed pair and returns the *group* id, since RBAC resolves at the group level |
@@ -424,33 +422,38 @@ boot/polling on `destination_groups` and `vault_sync_tasks`, temporal indexes (`
 | `health_probes.rs` | `/health` never touches the database even when it's closed; `/ready` independently depends on both a live database and the boot-time Master pin (including a startup-ordering test — an unpinned `MasterPin` swapped into `AppState` post-setup — that a steady-state-only suite can't produce); the liveness body has exactly the two documented fields; neither probe leaks internal error text |
 | `concurrency_and_contracts.rs` | Real multi-task/thread contention the router's single-connection SQLite pool can't otherwise expose: 16 OS threads hammering `ReplayGuard::check_and_record` directly via a `Barrier` (exactly one admitted; distinct signatures never block each other), 16 concurrent `tokio::spawn`ed deletes of the same destination group (exactly one `204`), and the `StrictPath`/`StrictQuery` JSON-envelope-totality contract (malformed path/query, and the oracle-discipline pairing between a malformed id and a nonexistent one) |
 | `client_resilience_tests.rs` | Outbound retry/backoff on transient vault failures, adaptive batch splitting on `413`, `full_replace`'s chunk-0-only rule surviving a `413` split, and per-page retry on the delta-fetch side |
-| `source_hygiene.rs` | Enforces the Cargo lint policy and SQLx feature parity, the SeaORM model lint exception, panic-free and unsafe-free production patterns, final in-file test modules, and the raw SQL allowlist. Checks dashboard JavaScript syntax with `oxc_parser`, DOM IDs and tab pairs, reverse-proxy request and signing bases, key payloads, and local assets. Negative fixtures exercise the guards. |
+| `source_hygiene.rs` | Enforces the Cargo lint policy and SQLx feature parity, the SeaORM model lint exception, panic-free and unsafe-free production patterns, final in-file test modules, the raw SQL allowlist, and STDD root/`docs/` Markdown hygiene. Checks dashboard JavaScript syntax with `oxc_parser`, DOM IDs and tab pairs, reverse-proxy request and signing bases, key payloads, and local assets. Negative fixtures exercise the guards. |
 
-`scripts/test_e2e.sh` (repository root, not under `tests/`) is the complementary black-box gate:
+`tests_blackbox/` (`cdp_helper.py`, `run_blackbox.py`, `test_api_blackbox.py`, `test_ui_blackbox.py`)
+is the STDD v1.3.0 black-box acceptance harness covering `REQ-001`..`REQ-015` across API routes,
+SSRF/encryption-canary boots, and headless Chromium CDP UI checks.
+
+`scripts/pre_push.sh` runs `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
+`cargo test --locked`, `cargo audit --deny warnings`, bash/Python syntax validation, and
+`scripts/verify_req_traceability.sh`.
+
+`scripts/test_e2e.sh` (repository root, not under `tests/`) is the complementary E2E gate:
 it boots the real compiled binary and drives it with `curl` over a real socket, which none of the
-above can do. See its own header comment and `AGENT_NOTES.MD` session 2 for what it covers.
+Rust in-process tests above can do. See its own header comment for what it covers.
 
-`scripts/verify_convergence.sh` (repository root) is a fourth kind of gate: mechanical drift
-detection between this project and `example/simply_ip_vault`, not a test of this project's own
-behavior in isolation. It pulls the peer, diffs security-critical functions after normalizing away
-expected vocabulary differences (crate names, env var names), asserts structural invariants
-(ordering, index presence, absence of raw SQL/wall-clock replay expiry/bare-hex signature
-fallbacks), and cross-checks `tests/rbac_model_compliance.rs` for full rule and adversarial
-coverage. Unlike `simply_ip_vault`/`simply_hook_executor`'s own copy of this script, this one does
-not diff `RBAC_MODEL.md` for byte-identity — this project's copy is a deliberate restatement, not a
-shared file — so Pillar 0 instead checks structural section coverage plus rule-test coverage. See
-the script's own header comment for the full rationale and its `--verbose` flag.
+`scripts/verify_req_traceability.sh` enforces 100% `REQ-001`..`REQ-015` traceability across
+`docs/specs/FEATURES.md`, `tests_blackbox/`, and `.github/workflows/ci.yml`.
+
+`scripts/verify_convergence.sh` (repository root) is a mechanical drift check between this
+project and `example/simply_ip_vault`. Unlike `simply_ip_vault`/`simply_hook_executor`'s copy of
+this script, it checks structural coverage of `docs/contracts/RBAC_MODEL.md` plus
+`tests/rbac_model_compliance.rs` rule tests. See the script's own header comment and `--verbose`.
 
 ---
 
 ## `static/` — the dashboard
 
 Vanilla HTML5/CSS3/JS with no build step and no external dependency, served by `lib.rs`'s
-`ServeDir` fallback. Structure and styling follow the ecosystem's shared conventions, verified
-against all three peers under `example/*/static/` (see `AGENT_NOTES.MD` Session 15 for the audit).
+`ServeDir` fallback. Structure and styling implement [`docs/contracts/UI_CONTRACT.md`](../contracts/UI_CONTRACT.md)
+with full KDE Plasma Breeze Dark parity across the `simply_*` suite.
 
 | File | Responsibility |
 | :--- | :--- |
-| `index.html` | The page shell only — it contains no data-bearing markup. A `.login-screen` > `.login-card` sign-in view (including the optional "API base path override" field — see `app.js`), then `#dashboard-container` holding a `.top-bar` (`.header` with `.logo`, the RBAC tier chip, Refresh/Logout) and a `nav.tab-nav[role=tablist]` of `.tab-btn[data-tab]`. Each `data-tab="X"` pairs with an empty `<main id="tab-X" class="tab-panel">` that `app.js` fills; `tests/source_hygiene.rs` enforces that pairing. The first tab's button label reads "Destination Groups" but its `data-tab`/`id` pair is still the original `sources`/`tab-sources` — renaming the DOM id along with the two-tier refactor would be pure churn against that invariant for no behavioral gain. `#toast-container` is the single mount point for notifications. Both `<link>`/`<script>` tags reference `style.css`/`app.js` with **no leading slash**, so they resolve relative to whatever directory the page is served from. |
-| `style.css` | The design system. Its `:root` block is **byte-identical** to `simply_ip_vault`/`simply_hook_executor`/`simply_ip_exporter` — a token meaning something different here than one service over is worse than no token, because everything built on it drifts silently. Below that, the shared component set (`.card`, `.data-table` in a `.table-container`, `.tab-nav`/`.tab-btn`, `.btn` family, `.form-group`/`.input-field`, `.badge` family, `.toast`, utilities). Components the peers have but this UI has no markup for (modals, pagination, batch selection) are deliberately absent rather than carried as dead rules. `.kv-editor`/`.kv-row`/`.kv-remove`/`.kv-empty` (key/value row editor) is ported byte-for-byte from `simply_ip_vault`'s webhook custom-headers editor — see AGENT_NOTES.MD Session 21. `.container`/`.top-bar` are `max-width: 1800px` with `clamp(1rem, 3vw, 4rem)` fluid side padding (previously a fixed `1280px`/`2rem` — cramped on anything wider than a small laptop given how wide this dashboard's own tables run), matching `simply_hook_executor`'s layout rather than `simply_ip_vault`/`simply_ip_exporter`'s narrower fixed one; the 768px mobile breakpoint additionally stacks `.header` and `.form-actions` (full-width buttons) rather than only adjusting padding. `.code-example`/`.test-fetch-result`/`.test-fetch-sample` support the feed form's JSON_PATH mapping example and Test Fetch preview. See AGENT_NOTES.MD Session 22. |
-| `app.js` | Everything dynamic: a pure-JS SHA-256/HMAC fallback for non-secure contexts (`crypto.subtle` is unavailable over plain-HTTP LAN), the `SyncClient` that signs every request with `CANONICAL_V1` and unwraps the `{"error": …}` envelope, `activateTab()` reactive menu switching, and one `render*`/`*Row`/`show*Form` trio per resource. One-time credentials render into a `.key-reveal` block rather than a `window.alert()`, since the value has to be selectable and re-readable. **Session credential persistence:** `saveSessionCredentials`/`loadSessionCredentials`/`clearSessionCredentials` persist the signed-in `X-API-Key`/signing secret in `sessionStorage` (never `localStorage` — a reload should restore the session, but a login must not silently survive a full browser restart or widen an XSS's blast radius beyond the current tab; this was an explicit user decision made against the page's own documented "kept only in this tab's memory" design). `attemptSignIn()` is the shared login path used both by the login form's submit handler and by `restoreSessionOnLoad()`, an IIFE run on `DOMContentLoaded` that silently re-authenticates from a saved session (any failure just falls through to the ordinary login screen, cleared via `clearSessionCredentials()`). The Logout button also calls `clearSessionCredentials()`, so logging out actually ends the saved session rather than merely hiding the dashboard. **Destination Groups & Feeds UI:** `renderSources()` renders the Destination Groups table (`groupRow()`, `showGroupForm()` — cron/target-vaults/mode/`skip_bogon_filtering` at the group level); selecting a group swaps the full `#tab-sources` panel to `renderFeedsView(group, vaults)` (`feedRow()`, `showFeedForm()` — a "← Back to Destination Groups" button returns to `renderSources()`). `showFeedForm` carries a tri-state bogon-filtering-override select (inherit / bypass / enforce) and reactively shows "Max Age (Days)" only when `hasLastSeenAtSelector()` finds a valid `$.`-prefixed `last_seen_at`/`timestamp` mapping in the feed's `JSON_PATH` config — there is nothing to age-filter on without one. **Reverse-proxy subpath support:** `SyncClient` carries two independent path prefixes — `requestBase` (where to *send*, derived from `window.location.pathname` via `deriveRequestBase()`, so a dashboard mounted at `/ip_sync/` needs no configuration) and `signingBase` (what to *sign*, defaulting to `""` — sign `path` exactly as called, no mount prefix — matching `simply_ip_exporter`'s convention for the same call-site shape, and overridable via the login form's "API base path override" field, persisted in `localStorage` under `simply_ip_sync_api_base`). The blank default is correct for the common reverse-proxy config where the proxy strips the mount prefix before forwarding; the override (set to the bare mount prefix alone, e.g. `/ip_sync`) covers the less-common case where the proxy forwards the prefix through untouched — though that case cannot actually reach a route today regardless of signing (`src/lib.rs::create_app` only nests under the literal `/api`, so an unstripped `/ip_sync/api/...` 404s before signature verification runs; see AGENT_NOTES.MD Session 18). See `tests/source_hygiene.rs`'s dedicated regression tests for the exact shape a regression here would take. **`/api/vaults` fetch caching:** `getVaultsCached()`/`invalidateVaultsCache()` route every dropdown/list consumer of the vault list (`renderSources`, `renderSyncTasks`, and `renderVaults`'s own cache-hit path) through one shared, session-scoped cache, so two calls landing in the same wall-clock second never produce the duplicate `CANONICAL_V1` signature that `src/replay.rs::ReplayGuard` would otherwise correctly reject as a replay. `renderVaults()` alone still issues a raw, uncaught fetch on a cache *miss*, so a genuine server-side failure in its own authoritative tab still surfaces instead of being swallowed. Invalidated on login, logout, `btn-refresh`, and any local vault create/delete. See AGENT_NOTES.MD Session 17. **Custom Headers editor (feed form):** `showFeedForm` splits a feed's `parser_config_json` via `splitParserConfig()` into the two generic keys `src/jobs/external_ingestion.rs`'s `FetchOptions` reads (`headers`, `user_agent` — each gets its own UI: a `simply_ip_vault`-style `.kv-editor` row list with `+ Add Header`, and a plain text field) and whatever's left (parser-specific keys like `array_path`/`target_address`, still raw JSON in the "Parser Config JSON" textarea, now relabeled to say so). On submit the two are re-merged into one `parser_config_json` string — the stored wire format is unchanged, only how the form builds it. See AGENT_NOTES.MD Session 21. **Parser-type-conditional Parser Config JSON, mapping example, and Test Fetch:** the Parser Config JSON group (and its inline JSON_PATH mapping example, `JSON_PATH_EXAMPLE_HINT` — `$.`-prefixed `target_address`/`last_seen_at` selectors, matching `parsers::json_path`'s real config shape) is hidden entirely when Parser Type is `REGEX_LINE` (`src/parsers/regex_line.rs` ignores its `config` argument, so the box has zero effect there — showing it would be pure confusion) and shown for `JSON_PATH`, toggled live on the select's `change` event. A "Test Fetch" button calls `POST /api/sources/test-fetch` with the form's *current* values (via `buildMergedParserConfig`, the same merge helper the submit handler uses, so a preview can never drift from what `Create`/`Save` would actually send) and renders the result inline — `statusBadge()` (reused from the Sync Logs table), extracted-count/duration summary, and a scrollable sample list — without saving anything. See AGENT_NOTES.MD Session 22. |
+| `index.html` | The page shell only — `.login-screen` > `.login-card` sign-in view (including optional `#login-api-base` override), `#dashboard-container` holding `#top-bar.top-bar` (`.header` with `.logo`, `#current-key-tier.identity-pill`, Refresh/Logout), `nav.tab-nav[role=tablist]` with 7 `.tab-btn[data-tab]` buttons paired 1:1 with `<main id="tab-X" class="tab-panel">`, widened form modals (`#group-modal`, `#feed-modal`, `#task-modal`, `#vault-modal`, `#create-key-modal`), and `#secret-reveal-modal`. Both `<link>`/`<script>` tags use relative URLs (no leading slash) for subpath deployments. |
+| `style.css` | The design system. `:root` tokens are shared across `simply_ip_vault`/`simply_hook_executor`/`simply_ip_exporter`/`simply_ip_sync`. Elevated surfaces (`.login-card`, `.modal-card`, `.modal-card-form`) use `#383e45` and `border: 1px solid #565b63`; `@keyframes fadeIn` is opacity-only; `.identity-pill*` styles `#current-key-tier`; `.container` spans `max-width: min(2400px, 96vw)` with fluid padding and responsive 768px stacking; `.kv-editor`, `.code-example`, and `.test-fetch-*` style feed headers and dry-run previews. |
+| `app.js` | Dynamic SPA behavior: pure-JS SHA-256/HMAC fallback for non-secure HTTP contexts, `SyncClient` (`requestBase` + independent `signingBase`), `renderIdentity()` populating `#current-key-tier` (`.identity-pill`, `.identity-pill-dot`, uppercase tier, `.identity-pill-name` via `textContent`) and toggling Master/Parent/Daughter tabs, `sessionStorage` credential persistence with explicit logout cleanup, Destination Groups -> Child Feeds drill-down, `splitParserConfig()`/`.kv-editor`/`test-fetch` integration, `/api/vaults` session caching (`getVaultsCached`/`invalidateVaultsCache`), and modal secret reveal. |

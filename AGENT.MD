@@ -1,6 +1,6 @@
 # Simply IP Sync - AI Agent Context & Directives
 
-See [GOALS.md](GOALS.md) for the service scope and the `ext` and `isolate` boundary, and [`.agents/skills/use-ip-sync/SKILL.md`](.agents/skills/use-ip-sync/SKILL.md) for the operational API skill.
+See [`docs/specs/GOALS.md`](docs/specs/GOALS.md) for the service scope and the `ext` and `isolate` boundary, [`docs/INDEX.md`](docs/INDEX.md) for the role-indexed documentation map, and [`.agents/skills/use-ip-sync/SKILL.md`](.agents/skills/use-ip-sync/SKILL.md) for the operational API skill.
 
 Hello AI Agent! You are assisting with the development of `simply_ip_sync`. Read and strictly adhere to these guidelines before inspecting or writing any code.
 
@@ -8,14 +8,16 @@ Hello AI Agent! You are assisting with the development of `simply_ip_sync`. Read
 
 ## 📄 Document & Context Hierarchy
 
-To keep this context clean and modular, responsibilities are split across these files:
+Only `README.md` and `AGENT.MD` belong at the repository root. All durable documentation lives under `docs/` indexed by [`docs/INDEX.md`](docs/INDEX.md); working session logs and scratch audit reports MUST stay off-repo outside Git:
 1. **`AGENT.MD`** *(This file)*: Core architectural rules, security constraints, documentation standards, and testing directives.
-2. **`SCHEMA.MD`**: Official Database Schema, SeaORM Entity relations, M:N RBAC definitions, and Enum specifications.
-3. **`AGENT_NOTES.MD`**: Agent worklog. You MUST update this file with architectural decisions, progress notes, or pending tasks after completing significant modifications.
-4. **`FILE_MAP.MD`**: Detailed file listings, module responsibilities, and code indexing (maintained by the AI Agent).
-5. **`API_REFERENCE.md`**: Exhaustive, per-endpoint HTTP API catalog (method/path/aliases, RBAC guard, query parameters, request/response payload shapes) generated directly from `src/api/*.rs` and `src/lib.rs`'s route table. Treat it as an official architectural document, not scratch output — it must be regenerated (not left stale) whenever a route, guard, or payload struct changes.
-6. **`RBAC_MODEL.md`**: Normative authorization specification — tiers, R1–R7 governance rules, §3–§7 guarantees. `API_REFERENCE.md`'s "Authorization / RBAC Guard" columns cite this document's section numbers rather than restating the rules.
-7. **`example/`**: You can find the code of other similar/linked project inside. **Read [Peer Repository Synchronization](#-peer-repository-synchronization) before reading anything in here.**
+2. **`docs/INDEX.md`**: Role-based navigation index across `docs/` and skills.
+3. **`docs/specs/GOALS.md` & `docs/specs/FEATURES.md`**: Service boundaries and normative STDD v1.3.0 `REQ-001`..`REQ-015` Gherkin specs.
+4. **`docs/contracts/SCHEMA.MD`**: Official Database Schema, SeaORM Entity relations, M:N RBAC definitions, and Enum specifications.
+5. **`docs/architecture/FILE_MAP.MD`**: Detailed file listings, module responsibilities, and code indexing.
+6. **`docs/contracts/API_REFERENCE.md`**: Exhaustive per-endpoint HTTP API catalog (`src/api/*.rs` and `src/lib.rs`). Update it whenever a route, guard, or payload struct changes.
+7. **`docs/contracts/RBAC_MODEL.md`**: Normative authorization specification — tiers, R1–R7 governance rules, §3–§7 guarantees.
+8. **`docs/contracts/UI_CONTRACT.md`**: KDE Plasma Breeze Dark dashboard UI contract, tab visibility, `.identity-pill`, modals, and subpath rules.
+9. **`example/`**: Peer reference checkouts (gitignored). **Read [Peer Repository Synchronization](#-peer-repository-synchronization) before reading anything in here.**
 
 ---
 
@@ -31,8 +33,8 @@ originated with two foundational sibling projects — **`simply_ip_vault`** and
 **`simply_hook_executor`** — which independently arrived at, and then deliberately converged on, the
 same RBAC tier model, the same CANONICAL_V1 HMAC signing scheme, the same XChaCha20-Poly1305
 secrets-at-rest envelope, and the same DB-generated Master-uniqueness pattern. Their shared
-`RBAC_MODEL.md` (byte-identical across both repositories, diffed by their own
-`scripts/verify_convergence.sh`) is the tightest point of alignment in the ecosystem and the closest
+`RBAC_MODEL` (`docs/contracts/RBAC_MODEL.md`, which `simply_ip_vault` and `simply_hook_executor`
+share byte-identically) is the tightest point of alignment in the ecosystem and the closest
 thing it has to a gold standard.
 
 The ecosystem is designed to **scale beyond that original pair**. `simply_ip_exporter` joined as a
@@ -53,9 +55,8 @@ number grows to — exists for three concrete purposes:
    before this project has to rediscover the same bug class the hard way.
 
 `example/` is **not** a template to copy wholesale, and a peer's choice is not automatically the
-right one for this project — see `RBAC_MODEL.md`'s own scope note and the divergences documented in
-`SECURITY_COMPARISON_REPORT.md`/`STRUCTURAL_CONVERGENCE_REPORT.md` for cases where this project's
-own design was judged correct and the peer's was not (or vice versa).
+right one for this project — see `docs/contracts/RBAC_MODEL.md`'s own scope note for the documented
+design rationales across this service and its peers.
 
 ### Mandatory: pull before you analyse
 
@@ -77,9 +78,9 @@ directory that contains a `.git` — see that script for the graceful offline-mo
 ### Rules
 
 - **Pull first, read second.** Not "pull if it looks stale" — staleness is invisible from inside the tree.
-- **State the revision.** A report that does not name the peer commit it audited cannot be reproduced or re-checked. Both reports in this repository carry the peer's short SHA in their header.
-- **A failed pull is reportable, not ignorable.** If the remote is unreachable, say so in the report and name the local `HEAD` being analysed instead. Silent analysis of an unknown revision is the thing this section exists to prevent.
-- **Never commit the peer.** `example/` is `.gitignore`d. Reports about the peer belong in this repository; the peer's own code does not.
+- **State the revision.** Any off-repo audit or comparison report referencing `example/` should state the analyzed peer commit SHA.
+- **A failed pull is reportable, not ignorable.** If the remote is unreachable, note the offline local `HEAD` being compared instead. Silent analysis of an unknown revision is the thing this section exists to prevent.
+- **Never commit the peer.** `example/` is `.gitignore`d. Working comparison/audit reports also remain off-repo outside Git (never committed here).
 - **Read-only.** Never modify, stage, or commit inside a peer checkout. `git pull --ff-only` is the only write this repository's tooling performs there.
 
 ---
@@ -101,10 +102,11 @@ directory that contains a `.git` — see that script for the graceful offline-mo
 - **ORM (SQL-Agnostic):** SeaORM (2.0+). Defaults to **SQLite** for zero-config local development/testing, but MUST remain strictly **SQL-agnostic** (PostgreSQL/MySQL-ready). **Never write vendor-specific raw SQL queries.**
   - **Zero raw SQL in `src/` and `src/migration/` (only `"SELECT 1"` is permitted by `tests/source_hygiene.rs`).** Use typed entity methods (`Entity::find()`, `ActiveModel`), `SchemaManager`, or SeaQuery builders (`Query::select`, `Query::update`, `Query::insert().select_from(...)`, `ColumnDef::extra(...)`).
 - **Database Setup (`src/db.rs`):** SQLite connection pool pinned to `max_connections = 1` with session pragmas configured directly on `SqliteConnectOptions` (`foreign_keys=ON`, `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `temp_store=MEMORY`, `mmap_size`, `cache_size`, `analysis_limit`). Index inspection uses `SchemaManager::has_index`.
-- **Frontend:** STRICTLY Vanilla JS, HTML5, and CSS3. **NO external dependencies** (No React, Vue, Tailwind, Bootstrap, CDN links, or Axios). Native `fetch()` only.
+- **Frontend:** STRICTLY Vanilla JS, HTML5, and CSS3. **NO external dependencies** (No React, Vue, Tailwind, Bootstrap, CDN links, or Axios). Native `fetch()` only. See [`docs/contracts/UI_CONTRACT.md`](docs/contracts/UI_CONTRACT.md).
   - **UX & Modal Standard (Suite-Wide):**
     - **Modals-Above-Lists:** Every primary Add/Create button (`+ New Destination Group`, `+ New Feed`, `+ New Task`, `+ New Vault`, `+ New Key`) sits in the `.list-header` **above** its table/list and opens a widened modal popup (`>= 720px` on desktop, `.modal-card-form`) for create/edit — never an inline form injected into the page body.
-    - **Contrast & Surfaces:** Form modals use a `#383e45` grey surface (`border: 1px solid #565b63`) with `#17191b` (`--bg-input`) dark inputs — never black-on-black!
+    - **Contrast & Surfaces:** Login card (`.login-card`) and modal cards (`.modal-card`, `.modal-card-form`) use a `#383e45` Breeze Dark elevated grey surface (`border: 1px solid #565b63`) with `#17191b` (`--bg-input`) dark inputs; `@keyframes fadeIn` is opacity-only (`0 -> 1`).
+    - **Header Identity Pill:** `#current-key-tier` renders via safe DOM nodes as `.identity-pill.identity-pill-{master|parent|daughter}` with `.identity-pill-dot`, uppercase tier label, and `.identity-pill-name` (`me.name`).
     - **Secret Reveal:** One-time API keys and signing secrets render in `#secret-reveal-modal` using `.key-reveal-value` with a **1-line ellipsis** (`white-space: nowrap; overflow: hidden; text-overflow: ellipsis`) and dedicated Copy buttons.
     - **RBAC & Audit Parity:** Master privilege scope badge uses the red `.badge-scope-master` style, `.scope-badges` wraps with explicit `row-gap`/`line-height` spacing, and Audit Logs display the uniform 6-column layout (`Timestamp | API Key | Client IP | Action | Target | Details`).
     - **No inline `onclick=`:** Use `addEventListener` / `data-*` delegation.
@@ -156,7 +158,7 @@ directory that contains a `.git` — see that script for the graceful offline-mo
 parsers. A **destination group** (`destination_groups`) is the scheduled, RBAC-managed, triggerable
 unit; it owns 1-to-N **feeds** (`external_sources` rows), each independently configured with its
 own URL/parser, fetched **concurrently**, and merged into one deduplicated set per execution (see
-§3.A). A feed carries no RBAC of its own — see `RBAC_MODEL.md`.
+§3.A). A feed carries no RBAC of its own — see `docs/contracts/RBAC_MODEL.md`.
 
 1. **`REGEX_LINE` (Text / Line-by-Line):**
    - Strips comments — both a line starting with `#`/`;`/`//` and an inline comment appearing after
@@ -254,7 +256,7 @@ own URL/parser, fetched **concurrently**, and merged into one deduplicated set p
 
 ### 5. Granular Multi-Tenant RBAC (M:N)
 
-Implements `RBAC_MODEL.md` (Master / Parent / Daughter):
+Implements `docs/contracts/RBAC_MODEL.md` (Master / Parent / Daughter):
 - **Master (`is_master`):** Full administrative rights. Identity pinned at boot. Single master enforced via database-generated `master_marker`.
 - **Parent (`can_manage_keys`):** Can manage Daughter keys and assign resource permissions up to its own scope.
 - **Daughter:** Cannot create keys. Can hold operational rights (`can_sync`, `can_manage`, `can_view_logs`) on specific sources, sync tasks, or vault endpoints via `api_key_sync_permissions`.
@@ -286,9 +288,8 @@ change and audited whenever a new migration is added:
    `m20260928_033617_destination_groups.rs`, `m20260928_034145_vault_sync_task_bogon_filtering.rs`.
    **Renaming an already-applied migration is a breaking change against any deployed database**
    (its filename is the identifier recorded in `seaql_migrations`) and must not be done against a
-   database with real history; the three current files were renamed to this literal-time format on
-   2026-08-19 specifically because the project confirmed there is no production deployment yet — see
-   `AGENT_NOTES.MD`'s corresponding session entry.
+   database with real history; the early files were normalized to the `m<YYYYMMDD>_<HHMMSS>` format
+   before any production deployment existed.
 2. **Audit attribution integrity.** Any column that denormalizes actor/attribution data for the
    audit trail (see §6) must be `NOT NULL` once every write path that populates it is verified to
    always supply a value — nullability on such a column is either a temporary state during a
@@ -360,8 +361,10 @@ change and audited whenever a new migration is added:
   multi-vault delivery over a real socket and a clean process shutdown on `SIGTERM`. It enforces
   `cargo audit --deny warnings` against the committed lockfile before building.
 - **CI/CD Enforcement**: Automated testing is a mandatory prerequisite for deployments. In GitHub
-  Actions, all `push` and `pull_request` events to `master` execute `cargo test --workspace --verbose`
-  via `.github/workflows/ci.yml`, and `.github/workflows/docker-publish.yml` requires the `test`
+  Actions, all `push` and `pull_request` events to `master` execute the 4-stage STDD pipeline in
+  `.github/workflows/ci.yml` (static/lint/unit + integration + `cargo audit --deny warnings`,
+  `scripts/verify_req_traceability.sh`, `tests_blackbox/run_blackbox.py --build`, and
+  `./scripts/test_e2e.sh`), and `.github/workflows/docker-publish.yml` requires the `test`
   job to succeed (`needs: test`) before container images can be built or published.
 
 *End of directives. Write safe, panic-free (`no .unwrap()`), and elegant Rust code.*

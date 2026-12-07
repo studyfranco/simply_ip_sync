@@ -2,8 +2,7 @@
 //! readiness must depend on *both* the database and boot-time invariants (the Master identity
 //! pin), and neither may leak internal state to the anonymous caller both endpoints are open to.
 //!
-//! Adapted from a pattern audited in `example/simply_hook_executor/tests/health_probes.rs`
-//! (2026-08-17 cross-project test audit — see `AGENT_NOTES.MD`): a dedicated file proving these
+//! Adapted from `example/simply_hook_executor/tests/health_probes.rs`: a dedicated file proving these
 //! probes' two failure-independence properties directly (sever the dependency, don't mock it), not
 //! just their happy path.
 

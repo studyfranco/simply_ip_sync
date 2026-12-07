@@ -305,9 +305,8 @@ async fn invalid_mode_on_destination_group_update_is_rejected_without_mutating_e
     );
 }
 
-/// Prompted by a pattern audited in `example/simply_ip_exporter/tests/integration.rs`
-/// (`an_oversized_body_is_413_not_400`, 2026-08-17 cross-project test audit — see
-/// `AGENT_NOTES.MD`). This project's `auth_middleware` reads the whole body itself, with its own
+/// Prompted by `example/simply_ip_exporter/tests/integration.rs`
+/// (`an_oversized_body_is_413_not_400`): this project's `auth_middleware` reads the whole body itself, with its own
 /// explicit `max_body_bytes()` cap (`axum::body::to_bytes`, needed either way to compute the
 /// signature over it), and this happens *before* any handler or `StrictJson` extractor ever sees
 /// the request. That used to mean an oversized body here surfaced as `AppError::InvalidInput`

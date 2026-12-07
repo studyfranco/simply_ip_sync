@@ -365,8 +365,7 @@ mod tests {
         assert!(digest.is_none());
     }
 
-    /// Adapted from a pattern audited in `example/simply_ip_vault/tests/security_tests.rs`
-    /// (2026-08-17 cross-project test audit — see `AGENT_NOTES.MD`): flip every one of a valid
+    /// Adapted from `example/simply_ip_vault/tests/security_tests.rs`: flip every one of a valid
     /// tag's 256 bits individually and confirm every single mutation fails verification. A hex
     /// tamper test (like `verify_signature_rejects_tampered_body`, which changes the *body*, not
     /// the tag) only ever samples 4 of a nibble's 16 possible values and can't isolate a

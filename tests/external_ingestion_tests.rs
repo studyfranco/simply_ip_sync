@@ -185,8 +185,7 @@ fn synth_ip(i: u32) -> String {
     format!("93.184.{}.{}", (i / 256) % 256, i % 256)
 }
 
-/// Prompted by a bug audited in `example/simply_ip_vault`'s own test suite this session
-/// (2026-08-17 cross-project test audit — see `AGENT_NOTES.MD`): its `POST /api/records/batch`
+/// Prompted by a bug audited in `example/simply_ip_vault`: its `POST /api/records/batch`
 /// rejects a whole batch containing two entries that are the *same* address in different notation
 /// (`93.184.216.60` and `93.184.216.60/32`). A feed mixing bare-IP and CIDR-singleton notation for
 /// the same address would trip that rejection unless deduplication happens on *canonical* form,

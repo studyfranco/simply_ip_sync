@@ -1,8 +1,7 @@
 //! Foreign-key enforcement and ownership semantics, at the database layer and at the app layer
 //! that deliberately substitutes for it where a hard FK would be actively wrong.
 //!
-//! Adapted from a pattern audited in `example/simply_hook_executor/tests/referential_integrity.rs`
-//! (2026-08-17 cross-project test audit — see `AGENT_NOTES.MD`): prove cascades bidirectionally
+//! Adapted from `example/simply_hook_executor/tests/referential_integrity.rs`: prove cascades bidirectionally
 //! (a survivor row from an unrelated parent must *not* be swept up by a sibling's cascade), prove
 //! FK enforcement at write time as well as delete time, and document a deliberately unconstrained
 //! column with a test rather than a comment alone.
@@ -25,8 +24,7 @@ async fn file_backed_db() -> DatabaseConnection {
 }
 
 /// Inserts a `destination_groups` row — `owner_key_id` and the cascade-tested junction table both
-/// moved here from `external_sources` in the destination-groups refactor (see
-/// `AGENT_NOTES.MD`'s corresponding session entry); a bare feed (`external_sources` row) carries
+/// moved here from `external_sources` in the destination-groups migration; a bare feed (`external_sources` row) carries
 /// neither anymore.
 fn insert_group_sql(id: &str, owner_key_id: Option<&str>) -> String {
     let owner = owner_key_id.map_or_else(|| "NULL".to_owned(), |o| format!("'{o}'"));

@@ -413,8 +413,8 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   }
 })();
 
-/// The caller's RBAC tier, per `RBAC_MODEL.md` §1: Master (unique), Parent (`can_manage_keys`), or
-/// Daughter (neither). Shown as a header chip so a missing tab is self-explanatory.
+/// The caller's RBAC tier, per `docs/contracts/RBAC_MODEL.md` §1: Master (unique), Parent
+/// (`can_manage_keys`), or Daughter (neither). Shown as a header pill so a missing tab is self-explanatory.
 function rbacTier(key) {
   if (key.is_master) return "Master";
   return key.can_manage_keys ? "Parent" : "Daughter";
@@ -422,10 +422,22 @@ function rbacTier(key) {
 
 function renderIdentity() {
   const tier = rbacTier(me);
+  const tierLower = tier.toLowerCase();
   const badge = document.getElementById("current-key-tier");
   if (badge) {
-    badge.textContent = tier;
-    badge.className = "badge badge-tier badge-tier-" + tier.toLowerCase();
+    badge.className = "identity-pill identity-pill-" + tierLower;
+    const dot = document.createElement("span");
+    dot.className = "identity-pill-dot";
+    const label = document.createElement("span");
+    label.textContent = tier.toUpperCase();
+    const children = [dot, label];
+    if (me.name) {
+      const nameEl = document.createElement("span");
+      nameEl.className = "identity-pill-name";
+      nameEl.textContent = me.name;
+      children.push(nameEl);
+    }
+    badge.replaceChildren(...children);
     const scopes = [
       me.can_manage_keys && "can_manage_keys",
       me.can_manage_sources && "can_manage_sources",

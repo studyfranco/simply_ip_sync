@@ -29,6 +29,13 @@ fn files_under(directory: &str, recursive: bool) -> Vec<PathBuf> {
             let entry = entry.expect("read directory entry");
             let kind = entry.file_type().expect("read directory entry type");
             if kind.is_dir() && recursive {
+                let name = entry.file_name();
+                if matches!(
+                    name.to_str(),
+                    Some(".git" | ".claude" | "target" | "vendor" | "__pycache__" | "example")
+                ) {
+                    continue;
+                }
                 visit(&entry.path(), true, files);
             } else if kind.is_file() {
                 files.push(entry.path());
@@ -1621,19 +1628,28 @@ fn production_endpoints(source: &str) -> Vec<&str> {
 #[test]
 fn onboarding_and_root_documentation_use_placeholder_endpoints() {
     for document in ["README.md", "AGENT.MD"] {
+        let text = read(document);
         assert!(
-            read(document)
-                .lines()
+            text.lines()
                 .take(10)
-                .any(|line| line.contains("](GOALS.md)"))
+                .any(|line| line.contains("](docs/specs/GOALS.md)")),
+            "{document} must link to docs/specs/GOALS.md within the first 10 lines"
+        );
+        assert!(
+            text.lines()
+                .take(10)
+                .any(|line| line.contains("](docs/INDEX.md)")),
+            "{document} must link to docs/INDEX.md within the first 10 lines"
         );
     }
-    assert_ne!(read("GOALS.md").trim(), "");
-    for path in files_under(".", false) {
-        if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-        {
+    assert_ne!(read("docs/specs/GOALS.md").trim(), "");
+    for path in files_under(".", false)
+        .into_iter()
+        .chain(files_under("docs", true))
+    {
+        if path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+        }) {
             let source = std::fs::read_to_string(&path).expect("read documentation");
             let violations = production_endpoints(&source);
             assert_eq!(
@@ -1691,7 +1707,12 @@ fn in_repo_skill_is_valid_linked_and_uses_placeholder_endpoints() {
         "{skill_rel} frontmatter must declare a non-empty description"
     );
 
-    for document in ["AGENT.MD", "README.md", "GOALS.md"] {
+    for document in [
+        "AGENT.MD",
+        "README.md",
+        "docs/specs/GOALS.md",
+        "docs/INDEX.md",
+    ] {
         assert!(
             read(document).contains(skill_rel),
             "{document} must link to {skill_rel}"
@@ -1703,5 +1724,151 @@ fn in_repo_skill_is_valid_linked_and_uses_placeholder_endpoints() {
         violations,
         [] as [&str; 0],
         "{skill_rel} has non-placeholder endpoints: {violations:?}"
+    );
+}
+
+fn is_forbidden_working_markdown(path: &Path) -> bool {
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+    {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "AGENT_NOTES"
+            | "RESEARCH_BRIEF"
+            | "NOTES"
+            | "REPORT"
+            | "SCRATCH"
+            | "SECURITY_COMPARISON_REPORT"
+            | "STRUCTURAL_CONVERGENCE_REPORT"
+    ) || upper.starts_with("BENCHMARK_")
+        || upper.starts_with("AUDIT_")
+        || upper.ends_with("_REPORT")
+        || upper.ends_with("_NOTES")
+        || upper.ends_with("_PLAN")
+}
+
+fn docs_index_missing_entries(index_text: &str, doc_paths: &[PathBuf]) -> Vec<String> {
+    doc_paths
+        .iter()
+        .filter_map(|path| {
+            let s = path.to_string_lossy();
+            if s == "docs/INDEX.md" {
+                return None;
+            }
+            let rel = s.strip_prefix("docs/").unwrap_or(&s);
+            (!index_text.contains(rel)).then(|| rel.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn root_has_only_canonical_markdown_and_no_working_reports() {
+    let mut root_mds: Vec<String> = files_under(".", false)
+        .into_iter()
+        .filter(|path| {
+            path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            })
+        })
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    root_mds.sort();
+    assert_eq!(
+        root_mds,
+        vec!["AGENT.MD", "README.md"],
+        "repository root may only contain AGENT.MD and README.md; move durable docs under docs/"
+    );
+
+    for path in files_under(".", true) {
+        assert!(
+            !is_forbidden_working_markdown(&path),
+            "working/scratch markdown must not live in git: {}",
+            path.display()
+        );
+    }
+
+    for required in [
+        "docs/INDEX.md",
+        "docs/specs/GOALS.md",
+        "docs/specs/FEATURES.md",
+        "docs/contracts/API_REFERENCE.md",
+        "docs/contracts/RBAC_MODEL.md",
+        "docs/contracts/SCHEMA.MD",
+        "docs/contracts/UI_CONTRACT.md",
+        "docs/architecture/FILE_MAP.MD",
+    ] {
+        assert!(repo_path(required).is_file(), "missing {required}");
+    }
+
+    let docs_files: Vec<PathBuf> = files_under("docs", true)
+        .into_iter()
+        .filter(|path| {
+            path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            })
+        })
+        .collect();
+    let missing = docs_index_missing_entries(&read("docs/INDEX.md"), &docs_files);
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "every durable document under docs/ must be indexed in docs/INDEX.md"
+    );
+}
+
+#[test]
+fn documentation_hygiene_rejects_working_reports_and_unindexed_docs() {
+    for forbidden in [
+        "AGENT_NOTES.MD",
+        "NOTES.Md",
+        "REPORT.markdown",
+        "SECURITY_COMPARISON_REPORT.md",
+        "STRUCTURAL_CONVERGENCE_REPORT.md",
+        "RESEARCH_BRIEF.md",
+        "BENCHMARK_VERIFICATION.md",
+        "docs/AUDIT_REPORT.md",
+        "src/SESSION_NOTES.Md",
+        ".github/ROLLOUT_PLAN.markdown",
+    ] {
+        assert!(
+            is_forbidden_working_markdown(Path::new(forbidden)),
+            "{forbidden} must be rejected as a working markdown artifact"
+        );
+    }
+    for allowed in [
+        "README.md",
+        "AGENT.MD",
+        "docs/INDEX.md",
+        "docs/specs/GOALS.md",
+        "docs/specs/FEATURES.md",
+        "docs/contracts/API_REFERENCE.md",
+        "docs/contracts/RBAC_MODEL.md",
+        "docs/contracts/SCHEMA.MD",
+        "docs/contracts/UI_CONTRACT.md",
+        "docs/architecture/FILE_MAP.MD",
+    ] {
+        assert!(
+            !is_forbidden_working_markdown(Path::new(allowed)),
+            "{allowed} is a canonical STDD document and must be allowed"
+        );
+    }
+    assert_eq!(
+        docs_index_missing_entries(
+            "- [GOALS](specs/GOALS.md)",
+            &[
+                PathBuf::from("docs/INDEX.md"),
+                PathBuf::from("docs/specs/GOALS.md"),
+                PathBuf::from("docs/specs/FEATURES.md"),
+            ],
+        ),
+        vec!["specs/FEATURES.md"]
     );
 }

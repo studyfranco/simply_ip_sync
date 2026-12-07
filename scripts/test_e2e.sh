@@ -24,7 +24,7 @@ if [[ "$(basename "$PWD")" != "simply_ip_sync" ]]; then
     echo "       Current directory: $PWD" >&2
     exit 1
 fi
-for marker in Cargo.toml AGENT.MD SCHEMA.MD src/main.rs scripts/test_e2e.sh; do
+for marker in Cargo.toml AGENT.MD docs/contracts/SCHEMA.MD src/main.rs scripts/test_e2e.sh; do
     if [[ ! -e "$marker" ]]; then
         echo "ERROR: '$PWD' is named simply_ip_sync but is not this repository." >&2
         echo "       Expected to find '$marker' and did not." >&2

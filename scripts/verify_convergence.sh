@@ -3,14 +3,10 @@
 # verify_convergence.sh — mechanical drift detection between simply_ip_sync and simply_ip_vault.
 #
 # `simply_ip_sync` is not in scope of `simply_ip_vault`/`simply_hook_executor`'s shared,
-# byte-identical `RBAC_MODEL.md` (see this repo's own RBAC_MODEL.md status line) — it is the
-# ecosystem's third peer, converging on the same security primitives by deliberate cross-reading
-# rather than a shared specification file. That means this script cannot diff RBAC_MODEL.md for
-# byte-identity the way the original pair's script does; instead it checks that this service's own
-# RBAC_MODEL.md carries the same normative structure (tiers, R1-R7, §3-§7) and that every rule has
-# a compliance test, which is the check that actually matters: agreement on what the rules say,
-# proven by evidence that they are enforced, not agreement on the literal bytes of a document this
-# service was never a party to.
+# byte-identical `RBAC_MODEL` specification — it is the ecosystem's peer converging on the same
+# security primitives by deliberate cross-reading rather than a shared specification file. This script
+# checks that `docs/contracts/RBAC_MODEL.md` carries the same normative structure (tiers, R1-R7,
+# §3-§7) and that every rule has a compliance test.
 #
 # WHAT IT DOES NOT DO: decide whether a divergence is wrong. Several are deliberate and documented
 # — most prominently the retention/body-size defaults, which differ because this service's domain
@@ -188,11 +184,12 @@ compare_fn() {
     fi
 }
 
-# Asserts that a pattern appears in one of our files.
+# Asserts that a pattern appears in one of our files (normalized for rustfmt multi-line wrapping).
 # Usage: assert_present LABEL FILE PATTERN
 assert_present() {
     local label="$1" file="$2" pattern="$3"
-    if grep -qE "$pattern" "$PROJECT_ROOT/$file" 2>/dev/null; then
+    if grep -qE "$pattern" "$PROJECT_ROOT/$file" 2>/dev/null \
+        || tr '\n\r\t' '   ' < "$PROJECT_ROOT/$file" 2>/dev/null | sed -E 's/ +/ /g; s/ \././g; s/\. /./g; s/\( /\(/g' | grep -qE "$pattern"; then
         echo "  ${GREEN}✓ PRESENT${RESET} $label"
         MATCH_COUNT=$((MATCH_COUNT + 1))
     else
@@ -231,8 +228,8 @@ echo "${BOLD}Pillar 0 — Authorization model${RESET}"
 # check verifies instead is structural: every normative section the peer's document has (Tiers,
 # R1-R7, §3-§7) is present here too, under this service's own terminology.
 check_rbac_structure() {
-    local label="RBAC_MODEL.md restates every normative section the peer's specification has"
-    local ours="$PROJECT_ROOT/RBAC_MODEL.md"
+    local label="docs/contracts/RBAC_MODEL.md restates every normative section the peer's specification has"
+    local ours="$PROJECT_ROOT/docs/contracts/RBAC_MODEL.md"
     if [ ! -f "$ours" ]; then
         echo "  ${RED}✗ MISSING${RESET} $label — $ours does not exist"
         DRIFT_COUNT=$((DRIFT_COUNT + 1))
@@ -399,7 +396,7 @@ assert_absent "no public probe discloses the build version" \
 assert_present "foreign key enforcement is set at connection time" \
     "src/db.rs" "\.foreign_keys\(true\)"
 assert_present "synchronous=NORMAL is set at connection time" \
-    "src/db.rs" "PRAGMA synchronous = NORMAL"
+    "src/db.rs" "\.synchronous\(SqliteSynchronous::Normal\)"
 
 # No raw SQL for DML anywhere in `src/`, migrations excepted.
 check_no_raw_sql() {
@@ -506,10 +503,8 @@ assert_absent "no bare-hex signature fallback" \
     'strip_prefix\("sha256="\)[[:space:]]*\.unwrap_or'
 assert_absent "no equality comparison on a signature or MAC" \
     '(signature|hmac|mac|digest|secret)[a-z_]*[[:space:]]*==[[:space:]]*[^=]|==[[:space:]]*[a-z_]*(signature|hmac|digest)'
-# This service additionally canary-checks the encryption key at boot — the peer, per its own
-# AGENT_NOTES.MD (audited independently, not read here to preserve this script's own neutrality),
-# does not yet have this. Asserted as a one-sided presence check, not a compare_fn: there is no
-# peer implementation to diff against.
+# This service additionally canary-checks the encryption key at boot — asserted as a one-sided
+# presence check rather than a compare_fn if a peer lacks an identical helper.
 assert_present "a boot-time canary proves the encryption key is correct, not just well-formed" \
     "src/crypto.rs" "pub fn check_key_canary\("
 echo
@@ -561,7 +556,7 @@ else
 fi
 # Retention is a genuinely different concern on each side of this comparison: the peer purges
 # soft-deleted IP records (its resources are recoverable-by-design); this service has no
-# soft-deleted resource rows at all (RBAC_MODEL.md §6 uses hard-delete-with-cascade-inventory
+# soft-deleted resource rows at all (docs/contracts/RBAC_MODEL.md §6 uses hard-delete-with-cascade-inventory
 # instead) and purges historic sync_logs/audit_logs rows on independent windows instead. Both are
 # asserted as one-sided presences rather than diffed against each other.
 assert_present "sync_logs retention window is environment-configurable" \

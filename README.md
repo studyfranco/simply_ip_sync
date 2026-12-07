@@ -1,6 +1,6 @@
 # simply_ip_sync
 
-See [GOALS.md](GOALS.md) for the service scope and the `ext` and `isolate` boundary, and [`.agents/skills/use-ip-sync/SKILL.md`](.agents/skills/use-ip-sync/SKILL.md) for the operator/agent API cookbook.
+See [`docs/specs/GOALS.md`](docs/specs/GOALS.md) for the service scope and the `ext` and `isolate` boundary, [`docs/INDEX.md`](docs/INDEX.md) for all specifications and contracts, and [`.agents/skills/use-ip-sync/SKILL.md`](.agents/skills/use-ip-sync/SKILL.md) for the operator/agent API cookbook.
 
 Enterprise-grade threat intelligence ingestion orchestrator and multi-site inter-vault replication
 daemon. `simply_ip_sync` is the active synchronization engine in the `simply_ip_*` security
@@ -39,7 +39,7 @@ an HMAC-SHA256 signature over a `CANONICAL_V1` canonical string (`METHOD\nTARGET
 carries a 300-second symmetric freshness window, and is protected by a single-use anti-replay
 cache. Secrets at rest (per-key HMAC signing secrets, remote vault credentials) are sealed with
 XChaCha20-Poly1305 when `SYNC_ENCRYPTION_KEY` is configured. Authorization follows a
-Master/Parent/Daughter RBAC model — see [`RBAC_MODEL.md`](RBAC_MODEL.md) for the full
+Master/Parent/Daughter RBAC model — see [`docs/contracts/RBAC_MODEL.md`](docs/contracts/RBAC_MODEL.md) for the full
 specification.
 
 ## Quick start
@@ -61,7 +61,7 @@ On first boot, if no Master key exists yet, the service bootstraps one:
   immediately, it is never shown again.
 - Likewise, if `INITIAL_MASTER_SIGNING_SECRET` is set, it becomes the Master's HMAC signing
   secret; otherwise one is generated and logged once. Rotation is refused for the Master key
-  through the API (see `RBAC_MODEL.md` §5), so whichever path is taken, that log line (or the
+  through the API (see `docs/contracts/RBAC_MODEL.md` §5), so whichever path is taken, that log line (or the
   env var you set) is the only way this secret is ever knowable. Setting both env vars
   deterministically is mainly useful for test harnesses (e.g. `scripts/test_e2e.sh`) that need to
   sign requests as Master without scraping a redirected server log.
@@ -116,6 +116,7 @@ below). `/health`, `/healthz`, `/ready`, `/readyz` are unauthenticated.
 | `POST /api/sync-tasks/{id}/trigger` | Manually run an inter-vault delta sync now. |
 | `GET /api/sync-logs` | Execution history, filterable by `job_type`/`job_id`. |
 | `GET /api/audit-logs` | Security audit trail. Master-only. |
+| `GET /api/settings` | Runtime configuration and entity counts. Master-only. |
 
 ## Signing a request by hand
 
@@ -185,6 +186,8 @@ cargo check --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo test
 ./scripts/pre_push.sh
+./scripts/verify_req_traceability.sh
+PYTHONDONTWRITEBYTECODE=1 CHROMIUM_NO_SANDBOX=1 python3 -B tests_blackbox/run_blackbox.py --build
 cargo doc --no-deps
 ./scripts/test_e2e.sh       # boots the real binary; see below
 ```

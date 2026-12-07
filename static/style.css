@@ -58,23 +58,17 @@ body {
 @keyframes fadeIn {
     from {
         opacity: 0;
-        transform: translateY(6px);
     }
     to {
         opacity: 1;
-        transform: translateY(0);
     }
 }
 
 /* ─── Layout ────────────────────────────────────────────── */
 
-/* 1800px + fluid padding, matching `simply_hook_executor`'s wider layout (the other two peers,
-   `simply_ip_vault`/`simply_ip_exporter`, use a narrower fixed 1280px — 1800px was picked here
-   since this dashboard's own tables (Sync Logs, Audit Logs, External Sources) run wide with many
-   columns, the same shape hook_executor's own tables have, and both projects were cramped at
-   1280px on anything wider than a small laptop screen). `clamp()` scales the side gutter smoothly
-   with viewport width instead of jumping at a single breakpoint — 1rem on a phone, up to 4rem on
-   a wide desktop, 3vw in between. */
+/* `min(2400px, 96vw)` + fluid padding, matching the suite's wider desktop container layout so wide
+   tables (Sync Logs, Audit Logs, Destination Groups) stay comfortable across large displays while
+   `clamp()` scales the side gutter smoothly on phones and laptops. */
 .container {
     max-width: min(2400px, 96vw);
     width: 100%;
@@ -116,8 +110,8 @@ body {
 }
 
 .login-card {
-    background-color: var(--bg-card);
-    border: 1px solid var(--border);
+    background-color: #383e45;
+    border: 1px solid #565b63;
     border-radius: var(--radius-lg);
     padding: 2.5rem 2rem;
     margin: auto;
@@ -632,9 +626,7 @@ textarea.input-field {
     white-space: nowrap;
 }
 
-/* RBAC tier chip (Master / Parent / Daughter, per RBAC_MODEL.md §1). Also used for the header
-   chip showing the signed-in key's own tier, which is why the border stands on its own outside a
-   table cell. */
+/* RBAC tier chip (Master / Parent / Daughter, per docs/contracts/RBAC_MODEL.md §1) for key rows. */
 .badge-tier {
     background-color: rgba(189, 195, 199, 0.1);
     color: var(--text-muted);
@@ -660,6 +652,54 @@ textarea.input-field {
     background-color: rgba(189, 195, 199, 0.1);
     color: var(--text-muted);
     border: 1px solid var(--border);
+}
+
+/* Header identity pill for #current-key-tier */
+.identity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 100px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    background-color: rgba(61, 174, 233, 0.12);
+    color: var(--highlight);
+    border: 1px solid rgba(61, 174, 233, 0.3);
+    white-space: nowrap;
+}
+
+.identity-pill-master {
+    background-color: rgba(28, 220, 154, 0.15);
+    color: var(--accent);
+    border-color: rgba(28, 220, 154, 0.35);
+}
+
+.identity-pill-parent {
+    background-color: rgba(61, 174, 233, 0.15);
+    color: var(--highlight);
+    border-color: rgba(61, 174, 233, 0.35);
+}
+
+.identity-pill-daughter {
+    background-color: rgba(161, 169, 177, 0.12);
+    color: var(--text-muted);
+    border-color: rgba(161, 169, 177, 0.3);
+}
+
+.identity-pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: currentColor;
+    flex-shrink: 0;
+}
+
+.identity-pill-name {
+    color: var(--text-main);
+    font-weight: 500;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
 }
 
 /* A granted global right (`can_manage_keys` and friends). Deliberately quieter than a tier chip:
@@ -1038,6 +1078,8 @@ textarea.input-field {
 }
 
 .modal-card {
+    background-color: #383e45;
+    border: 1px solid #565b63;
     width: 100%;
     max-width: clamp(520px, 46vw, 860px);
     box-shadow: var(--shadow-lg);
@@ -1051,8 +1093,6 @@ textarea.input-field {
 }
 
 .modal-card-form {
-    background-color: #383e45;
-    border-color: #565b63;
     max-width: clamp(720px, 60vw, 1020px);
     max-height: calc(100vh - 3rem);
     overflow-y: auto;

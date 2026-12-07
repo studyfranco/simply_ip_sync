@@ -45,7 +45,7 @@ erDiagram
 group-wide bogon-filtering policy); `external_sources` rows are its 1-to-N child feeds
 (URL/parser/config only — no schedule, no targets, no RBAC of their own). A group's feeds are
 fetched **concurrently** on every run and aggregated into one deduplicated set before push — see
-`AGENT.MD` §3.A and `AGENT_NOTES.MD`'s corresponding session entry for the full rationale.
+[`AGENT.MD`](../../AGENT.MD) §3.A for the architectural rationale.
 
 ---
 

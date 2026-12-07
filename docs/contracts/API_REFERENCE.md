@@ -5,9 +5,10 @@ from the current `src/api/*.rs` handlers, `src/lib.rs`'s route table, `src/middl
 `src/extract.rs`. No endpoint, alias, or parameter here is inferred — every entry below is backed
 by a specific handler function and, where relevant, a payload/query struct in the current source.
 
-See `AGENT.MD` for the architectural rules this API implements, `RBAC_MODEL.md` for the full
-authorization model (R1–R7, §3–§7) referenced throughout, and `SCHEMA.MD` for the underlying table
-definitions.
+See [`AGENT.MD`](../../AGENT.MD) for the architectural rules this API implements,
+[`RBAC_MODEL.md`](RBAC_MODEL.md) for the full authorization model (R1–R7, §3–§7) referenced throughout,
+[`SCHEMA.MD`](SCHEMA.MD) for the underlying table definitions, and [`UI_CONTRACT.md`](UI_CONTRACT.md)
+for dashboard UI invariants.
 
 ---
 
@@ -514,8 +515,9 @@ and the two public probes never write an audit entry.
 | POST | `/api/sync-tasks/{id}/trigger` | `can_sync`/Master | `trigger_vault_sync_task` |
 | GET | `/api/sync-logs` | scoped (`can_view_logs`) | `list_sync_logs` |
 | GET | `/api/audit-logs` | Master only | `list_audit_logs` |
+| GET | `/api/settings` | Master only | `get_settings` |
 
-**34 route registrations, 32 distinct handler functions** (`health_check`/`readiness_check` each
-answer two path aliases). This table and every section above it were produced by reading
-`src/lib.rs`'s route table and every handler in `src/api/*.rs` directly — see `AGENT_NOTES.MD` for
-the audit methodology and date.
+**40 method+path registrations across 33 distinct handler functions** (`health_check`/`readiness_check`
+each answer two path aliases and `PATCH`/`PUT /api/keys/{id}` share `update_api_key`). This table
+and every section above it reflect `src/lib.rs`'s route table and `src/api/*.rs` directly; see
+[`docs/INDEX.md`](../INDEX.md) for companion contracts.
