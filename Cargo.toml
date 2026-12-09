@@ -42,9 +42,9 @@ tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile = "3"
 wiremock = "0.6"
-oxc_allocator = "0.158"
-oxc_parser = "0.158"
-oxc_span = "0.158"
+oxc_allocator = "=0.158.0"
+oxc_parser = "=0.158.0"
+oxc_span = "=0.158.0"
 flate2 = "1"
 
 [patch.crates-io]

@@ -81,8 +81,8 @@ for tool in cargo curl openssl jq; do
     fi
 done
 if ! command -v cargo-audit >/dev/null 2>&1 && ! cargo audit --version >/dev/null 2>&1; then
-    log "cargo-audit not found on PATH; attempting to install via 'cargo install cargo-audit'..."
-    if ! cargo install cargo-audit; then
+    log "cargo-audit not found on PATH; attempting to install via 'cargo install cargo-audit --locked'..."
+    if ! cargo install cargo-audit --locked; then
         err "cargo-audit is required for dependency security audits but is missing and could not be installed."
         exit 1
     fi
@@ -108,7 +108,7 @@ RESP_BODY_FILE="$WORK_DIR/resp_body"
 log_section "Dependencies & Security Audit"
 
 log "Running cargo audit --deny warnings in $PROJECT_ROOT ..."
-if ! (cd "$PROJECT_ROOT" && cargo audit --deny warnings >"$WORK_DIR/cargo_audit.log" 2>&1); then
+if ! (cd "$PROJECT_ROOT" && cargo generate-lockfile --quiet && cargo audit --deny warnings >"$WORK_DIR/cargo_audit.log" 2>&1); then
     err "cargo audit detected vulnerabilities or failed:"
     cat "$WORK_DIR/cargo_audit.log" >&2
     rm -rf "$WORK_DIR"
@@ -118,7 +118,7 @@ log "cargo audit passed cleanly."
 
 log_section "Build"
 log "Running cargo build in $PROJECT_ROOT ..."
-if ! (cd "$PROJECT_ROOT" && cargo build --locked --quiet 2>"$WORK_DIR/build.log"); then
+if ! (cd "$PROJECT_ROOT" && cargo build --quiet 2>"$WORK_DIR/build.log"); then
     err "Build failed:"
     cat "$WORK_DIR/build.log" >&2
     rm -rf "$WORK_DIR"
