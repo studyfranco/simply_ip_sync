@@ -1,6 +1,7 @@
 //! At-rest encryption and request signing.
 //!
-//! [`SecretCipher`] seals `vault_endpoints.signing_secret` and `api_keys.signing_secret` at rest
+//! [`SecretCipher`] seals `vault_endpoints.api_key`, `vault_endpoints.signing_secret`, and
+//! `api_keys.signing_secret` at rest
 //! using XChaCha20-Poly1305 when `SYNC_ENCRYPTION_KEY` is configured, and falls back to a
 //! hex-encoded plaintext envelope otherwise (so a fresh install without the env var still has a
 //! single, self-describing storage format). [`canonical_v1_payload`], [`compute_signature`], and
@@ -37,6 +38,9 @@ pub const SIGNATURE_PREFIX: &str = "sha256=";
 /// mapped to a generic `500` via `AppError::Internal`.
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
+    /// Reading the configured `SYNC_ENCRYPTION_KEY_FILE` secret file failed.
+    #[error("failed to read encryption key file: {0}")]
+    SecretFile(#[from] crate::config::SecretFileError),
     /// `SYNC_ENCRYPTION_KEY` was set but is not exactly 64 hex characters.
     #[error("invalid encryption key")]
     InvalidKey,
@@ -133,9 +137,11 @@ impl SecretCipher {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidKey`] if `SYNC_ENCRYPTION_KEY` is present but malformed.
+    /// Returns [`CryptoError::SecretFile`] if `SYNC_ENCRYPTION_KEY_FILE` is set and non-empty but
+    /// unreadable or empty, or [`CryptoError::InvalidKey`] if `SYNC_ENCRYPTION_KEY` is present but
+    /// malformed.
     pub fn from_env() -> Result<Self, CryptoError> {
-        let configured = crate::config::get_secret_or_env(ENCRYPTION_KEY_ENV);
+        let configured = crate::config::get_secret_or_env(ENCRYPTION_KEY_ENV)?;
         match configured {
             Some(raw) => Self::from_hex_key(raw.trim()),
             None => Ok(Self::Plaintext),

@@ -7,7 +7,9 @@
 //! one.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,33 +30,130 @@ pub const INITIAL_MASTER_KEY_ENV: &str = "INITIAL_MASTER_KEY";
 /// buffered/redirected server log — the same reasoning `INITIAL_MASTER_KEY` itself exists for.
 pub const INITIAL_MASTER_SIGNING_SECRET_ENV: &str = "INITIAL_MASTER_SIGNING_SECRET";
 
-/// Reads a secret from `<VAR>_FILE`, `/run/secrets/<var_lowercase>`, or `<VAR>`.
-#[must_use]
-pub fn get_secret_or_env(var_name: &str) -> Option<String> {
-    if let Ok(file_path) = std::env::var(format!("{var_name}_FILE")) {
-        let trimmed = file_path.trim();
-        if !trimmed.is_empty()
-            && let Ok(content) = std::fs::read_to_string(trimmed)
-        {
-            let trimmed_content = content.trim().to_owned();
-            if !trimmed_content.is_empty() {
-                return Some(trimmed_content);
+/// Failure reading an explicitly configured `<VAR>_FILE` secret file.
+#[derive(Debug, thiserror::Error)]
+pub enum SecretFileError {
+    /// The file referenced by `<VAR>_FILE` could not be read.
+    #[error("failed to read {env_var} at {path}: {source}")]
+    Unreadable {
+        /// Environment variable name holding the secret file path.
+        env_var: String,
+        /// Configured file path.
+        path: String,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+    /// The file referenced by `<VAR>_FILE` or `/run/secrets/<var_lowercase>` was empty (or
+    /// whitespace-only) after trimming.
+    #[error("secret file referenced by {env_var} at {path} is empty")]
+    Empty {
+        /// Environment variable name holding the secret file path or secret name.
+        env_var: String,
+        /// Configured or default secret file path.
+        path: String,
+    },
+    /// The environment variable `<VAR>` was set to non-UTF-8 bytes.
+    #[error("environment variable {env_var} is not valid UTF-8")]
+    NonUtf8Env {
+        /// Environment variable name.
+        env_var: String,
+    },
+}
+
+fn read_non_empty_secret_file(path: &Path, env_var: &str) -> Result<String, SecretFileError> {
+    let content = std::fs::read_to_string(path).map_err(|source| SecretFileError::Unreadable {
+        env_var: env_var.to_owned(),
+        path: path.display().to_string(),
+        source,
+    })?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err(SecretFileError::Empty {
+            env_var: env_var.to_owned(),
+            path: path.display().to_string(),
+        });
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_secret_from<F>(
+    var_name: &str,
+    get_env: F,
+    default_dir: &Path,
+) -> Result<Option<String>, SecretFileError>
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let file_env = format!("{var_name}_FILE");
+    if let Some(raw_path) = get_env(&file_env) {
+        let trimmed_path = match raw_path.to_str() {
+            Some(text) => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
             }
+            None => Some(PathBuf::from(raw_path)),
+        };
+        if let Some(path) = trimmed_path {
+            return read_non_empty_secret_file(&path, &file_env).map(Some);
         }
     }
 
-    let default_path = format!("/run/secrets/{}", var_name.to_ascii_lowercase());
-    if let Ok(content) = std::fs::read_to_string(&default_path) {
-        let trimmed_content = content.trim().to_owned();
-        if !trimmed_content.is_empty() {
-            return Some(trimmed_content);
+    let default_path = default_dir.join(var_name.to_ascii_lowercase());
+    match std::fs::read_to_string(&default_path) {
+        Ok(content) => {
+            let trimmed_content = content.trim();
+            if trimmed_content.is_empty() {
+                return Err(SecretFileError::Empty {
+                    env_var: var_name.to_owned(),
+                    path: default_path.display().to_string(),
+                });
+            }
+            return Ok(Some(trimmed_content.to_owned()));
+        }
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(SecretFileError::Unreadable {
+                env_var: var_name.to_owned(),
+                path: default_path.display().to_string(),
+                source,
+            });
         }
     }
 
-    std::env::var(var_name)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    match get_env(var_name) {
+        Some(value) => {
+            let text = value
+                .into_string()
+                .map_err(|_| SecretFileError::NonUtf8Env {
+                    env_var: var_name.to_owned(),
+                })?;
+            let trimmed = text.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Reads a secret from `<VAR>_FILE`, `/run/secrets/<var_lowercase>`, or `<VAR>`.
+///
+/// Loading is fail-closed:
+/// - When `<VAR>_FILE` is explicitly set and non-empty (after trimming), a missing, unreadable,
+///   or empty/whitespace-only file returns an error rather than falling back.
+/// - When `/run/secrets/<var_lowercase>` exists (any error other than `NotFound`) or is
+///   empty/whitespace-only, an error is returned rather than falling back to `<VAR>`.
+/// - When `<VAR>` is set to non-UTF-8 bytes, an error is returned rather than treating it as unset.
+///
+/// # Errors
+///
+/// Returns [`SecretFileError`] when `<VAR>_FILE` cannot be read or is empty, when
+/// `/run/secrets/<var_lowercase>` exists but cannot be read or is empty, or when `<VAR>` contains
+/// non-UTF-8 bytes.
+pub fn get_secret_or_env(var_name: &str) -> Result<Option<String>, SecretFileError> {
+    resolve_secret_from(
+        var_name,
+        |key| std::env::var_os(key),
+        Path::new("/run/secrets"),
+    )
 }
 
 /// Default maximum request body size, in mebibytes, when `MAX_BODY_SIZE_MIB` is unset.
@@ -127,7 +226,7 @@ pub fn is_trusted(ip: IpAddr, trusted: &[IpNet]) -> bool {
 // never silently stops it from being trusted.
 
 /// Comma-separated list of IPs, CIDRs, or **hostnames** whose members are allowed to set
-/// `X-Forwarded-For` and `X-Real-IP` (e.g. `TRUSTED_PROXIES=10.0.0.0/8,192.168.1.5,traefik`).
+/// `X-Forwarded-For` and `X-Real-IP` (e.g. `TRUSTED_PROXIES=198.51.100.0/24,203.0.113.5,traefik`).
 pub const TRUSTED_PROXIES_ENV: &str = "TRUSTED_PROXIES";
 
 /// How long a successful hostname resolution is reused before being looked up again.
@@ -560,7 +659,7 @@ async fn resolve_hostname(hostname: &str) -> Vec<IpNet> {
 
 /// Parses a `TRUSTED_PROXIES` value into matchers, or reports every entry that is unusable.
 ///
-/// Three spellings are accepted, tried in order: a CIDR range (`172.16.0.0/12`), a bare address
+/// Three spellings are accepted, tried in order: a CIDR range (`198.51.100.0/24`), a bare address
 /// (`127.0.0.1`, promoted to a single-host network so nobody has to remember `/32`), and otherwise
 /// a hostname (`traefik`) resolved at request time.
 ///
@@ -612,9 +711,9 @@ pub fn parse_trusted_proxies(raw: &str) -> Result<Vec<ProxyMatcher>, Vec<Invalid
 /// and a hostname:
 ///
 /// - Anything containing `/` or `:` is refused, since those characters appear only in prefix and
-///   IPv6 syntax — so a near-miss CIDR like `10.0.0.0/99` surfaces as the configuration error it is
+///   IPv6 syntax — so a near-miss CIDR like `198.51.100.0/99` surfaces as the configuration error it is
 ///   rather than a name that silently never matches.
-/// - Anything made only of digits and dots is refused for the same reason: `10.0.0.256` is a
+/// - Anything made only of digits and dots is refused for the same reason: `198.51.100.256` is a
 ///   mistyped IPv4 literal, not a hostname, and treating it as one would hide the typo behind a
 ///   perfectly quiet non-match.
 /// - The first and last characters must be alphanumeric. That is stricter than the RFC, which
@@ -1230,5 +1329,178 @@ mod tests {
             resolve_client_ip(peer, &headers, &trusted),
             "198.51.100.7".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn secret_file_fails_closed_when_missing_without_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing-secret");
+        std::fs::write(dir.path().join("test_secret"), "from-run-secrets").expect("write default");
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| match name {
+                "TEST_SECRET_FILE" => Some(missing.as_os_str().to_owned()),
+                "TEST_SECRET" => Some(OsString::from("from-env")),
+                _ => None,
+            },
+            dir.path(),
+        )
+        .expect_err("missing *_FILE must fail closed");
+
+        assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
+        assert!(err.to_string().contains("TEST_SECRET_FILE"), "{err}");
+    }
+
+    #[test]
+    fn secret_file_fails_closed_when_empty_or_whitespace_without_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = dir.path().join("empty-secret");
+        std::fs::write(&empty, "  \n\t ").expect("write empty");
+        std::fs::write(dir.path().join("test_secret"), "from-run-secrets").expect("write default");
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| match name {
+                "TEST_SECRET_FILE" => Some(empty.as_os_str().to_owned()),
+                "TEST_SECRET" => Some(OsString::from("from-env")),
+                _ => None,
+            },
+            dir.path(),
+        )
+        .expect_err("empty *_FILE must fail closed");
+
+        assert!(matches!(err, SecretFileError::Empty { .. }), "{err:?}");
+        assert!(err.to_string().contains("TEST_SECRET_FILE"), "{err}");
+    }
+
+    #[test]
+    fn secret_file_fails_closed_when_unreadable_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET_FILE").then(|| dir.path().as_os_str().to_owned()),
+            dir.path(),
+        )
+        .expect_err("directory *_FILE must fail closed");
+
+        assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn secret_file_trims_valid_value_and_takes_precedence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let explicit = dir.path().join("explicit-secret");
+        std::fs::write(&explicit, "  from-file \r\n").expect("write explicit");
+        std::fs::write(dir.path().join("test_secret"), "from-run-secrets").expect("write default");
+
+        let value = resolve_secret_from(
+            "TEST_SECRET",
+            |name| match name {
+                "TEST_SECRET_FILE" => Some(explicit.as_os_str().to_owned()),
+                "TEST_SECRET" => Some(OsString::from("from-env")),
+                _ => None,
+            },
+            dir.path(),
+        )
+        .expect("valid *_FILE must succeed");
+
+        assert_eq!(value.as_deref(), Some("from-file"));
+    }
+
+    #[test]
+    fn secret_falls_back_when_file_env_is_unset_or_blank() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("test_secret"), " from-default \n").expect("write default");
+
+        let from_default = resolve_secret_from(
+            "TEST_SECRET",
+            |name| match name {
+                "TEST_SECRET_FILE" => Some(OsString::from("   ")),
+                "TEST_SECRET" => Some(OsString::from("from-env")),
+                _ => None,
+            },
+            dir.path(),
+        )
+        .expect("blank *_FILE falls through");
+        assert_eq!(from_default.as_deref(), Some("from-default"));
+
+        let empty_dir = tempfile::tempdir().expect("empty tempdir");
+        let from_env = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET").then(|| OsString::from(" from-env ")),
+            empty_dir.path(),
+        )
+        .expect("unset *_FILE falls through to env");
+        assert_eq!(from_env.as_deref(), Some("from-env"));
+
+        let absent = resolve_secret_from("TEST_SECRET", |_| None, empty_dir.path())
+            .expect("missing everywhere returns None");
+        assert_eq!(absent, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_fails_closed_for_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_path = OsString::from_vec(vec![b'/', b'n', b'o', b'p', b'e', 0xff]);
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| match name {
+                "TEST_SECRET_FILE" => Some(bad_path.clone()),
+                "TEST_SECRET" => Some(OsString::from("from-env")),
+                _ => None,
+            },
+            dir.path(),
+        )
+        .expect_err("non-UTF-8 *_FILE must fail closed");
+        assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn default_secret_file_fails_closed_when_empty_without_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("test_secret"), "  \n ").expect("write empty default");
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET").then(|| OsString::from("from-env")),
+            dir.path(),
+        )
+        .expect_err("empty /run/secrets file must fail closed");
+        assert!(matches!(err, SecretFileError::Empty { .. }), "{err:?}");
+        assert!(err.to_string().contains("TEST_SECRET"), "{err}");
+    }
+
+    #[test]
+    fn default_secret_file_fails_closed_when_unreadable_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("test_secret")).expect("create directory");
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET").then(|| OsString::from("from-env")),
+            dir.path(),
+        )
+        .expect_err("directory at /run/secrets/<var> must fail closed");
+        assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_secret_fails_closed_when_non_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_val = OsString::from_vec(vec![b'a', b'b', 0xff]);
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET").then(|| bad_val.clone()),
+            dir.path(),
+        )
+        .expect_err("non-UTF-8 env var must fail closed");
+        assert!(matches!(err, SecretFileError::NonUtf8Env { .. }), "{err:?}");
+        assert!(err.to_string().contains("TEST_SECRET"), "{err}");
     }
 }

@@ -26,7 +26,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let database_url = simply_ip_sync::config::get_secret_or_env("DATABASE_URL")
+    let database_url = simply_ip_sync::config::get_secret_or_env("DATABASE_URL")?
         .unwrap_or_else(|| "sqlite://simply_ip_sync.db?mode=rwc".to_owned());
 
     let db = simply_ip_sync::db::connect(&database_url).await?;
@@ -151,7 +151,7 @@ async fn bootstrap_master_key(db: &DatabaseConnection) -> Result<(), Box<dyn std
 
     let plaintext_key = match simply_ip_sync::config::get_secret_or_env(
         simply_ip_sync::config::INITIAL_MASTER_KEY_ENV,
-    ) {
+    )? {
         Some(raw) if !raw.is_empty() => {
             simply_ip_sync::config::validate_initial_master_key(&raw).map_err(|e| {
                 tracing::error!("Refusing to start: {e}");
@@ -171,7 +171,7 @@ async fn bootstrap_master_key(db: &DatabaseConnection) -> Result<(), Box<dyn std
     let cipher = simply_ip_sync::crypto::SecretCipher::from_env()?;
     let signing_secret = match simply_ip_sync::config::get_secret_or_env(
         simply_ip_sync::config::INITIAL_MASTER_SIGNING_SECRET_ENV,
-    ) {
+    )? {
         Some(raw) if !raw.is_empty() => {
             simply_ip_sync::config::validate_initial_master_signing_secret(&raw).map_err(|e| {
                 tracing::error!("Refusing to start: {e}");

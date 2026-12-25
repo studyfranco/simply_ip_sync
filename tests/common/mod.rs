@@ -19,8 +19,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A freshly minted key plus its plaintext credentials, kept around only for the test that
 /// created it (never persisted anywhere the way a real client's secrets would be).
 pub struct TestKey {
+    /// Database identifier of the minted API key.
     pub id: Uuid,
+    /// Plaintext `X-API-Key` value for signing test requests.
     pub plaintext_key: String,
+    /// Plaintext HMAC-SHA256 signing secret matching the minted key.
     pub signing_secret: String,
 }
 

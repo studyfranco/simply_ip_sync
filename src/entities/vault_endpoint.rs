@@ -15,7 +15,8 @@ pub struct Model {
     pub name: String,
     /// Base HTTP/HTTPS URL of the distant vault.
     pub target_url: String,
-    /// Plaintext `X-API-Key` sent to the remote vault.
+    /// Remote `X-API-Key` sent to the remote vault. Sealed at rest (legacy plaintext opened via
+    /// `open_legacy_or_sealed`).
     pub api_key: String,
     /// HMAC signing secret used to compute `X-Signature-256` for remote calls. Sealed at rest.
     pub signing_secret: String,

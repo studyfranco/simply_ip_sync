@@ -43,7 +43,7 @@ Normative STDD v1.3.0 specification for `simply_ip_sync`. Every `REQ-XXX` requir
   - `When` the Parent grants `can_sync` to a Daughter it succeeds, attempting to grant `can_view_logs` returns `403`, and revoking the grant via `DELETE` returns `204`.
 
 ### REQ-006 — Vault Endpoints CRUD & At-Rest Secret Sealing
-- **Contract:** `/api/vaults` stores `target_url`, `api_key`, and XChaCha20-Poly1305-sealed `signing_secret`, never returning credentials on reads. Enforces unique `name` (`409`), `can_manage_vaults`/Master creation, R2 `PATCH`, and owner/Master `DELETE`.
+- **Contract:** `/api/vaults` stores `target_url`, XChaCha20-Poly1305-sealed `api_key` (legacy plaintext opened via `open_legacy_or_sealed`), and XChaCha20-Poly1305-sealed `signing_secret`, never returning credentials on reads. Enforces unique `name` (`409`), `can_manage_vaults`/Master creation, R2 `PATCH`, and owner/Master `DELETE`.
 - **Scenario:**
   - `Given` an authorized caller creating a vault endpoint
   - `When` `POST /api/vaults` and `GET /api/vaults/{id}` are called

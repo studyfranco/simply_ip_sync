@@ -130,11 +130,11 @@ directory that contains a `.git` — see that script for the graceful offline-mo
   - `X-Timestamp`: UTC Unix time in seconds.
   - `X-Signature-256`: `sha256=<hex>` HMAC over `CANONICAL_V1` string (`METHOD\nTARGET\nTIMESTAMP\nRAW_BODY`).
 - **Anti-Replay Guard:** Monotonic 300-second symmetric freshness window + raw digest single-use cache (`replay::ReplayGuard`).
-- **Secrets at Rest (`SYNC_ENCRYPTION_KEY`):** Encrypt stored API key signing secrets AND remote Vault credentials (`signing_secret` of `vault_endpoints`) using **XChaCha20-Poly1305** (`v1.xchacha20poly1305.<nonce>.<ct>`). Requires 64 hex character key.
+- **Secrets at Rest (`SYNC_ENCRYPTION_KEY`):** Encrypt stored API key signing secrets AND remote Vault credentials (`api_key` and `signing_secret` of `vault_endpoints`) using **XChaCha20-Poly1305** (`v1.xchacha20poly1305.<nonce>.<ct>`). Requires 64 hex character key.
 - **CIDR Restriction & IP Extraction:** Standard `bound_ips` verification and right-to-left `TRUSTED_PROXIES` header parsing.
 
 #### Outbound Requests (From `simply_ip_sync` to remote `ip_vault` endpoints)
-- When communicating with remote `ip_vault` instances, `simply_ip_sync` acts as a client and MUST generate valid `CANONICAL_V1` HMAC signatures (`X-API-Key`, `X-Timestamp`, `X-Signature-256`) using the stored `api_key` and decrypted `signing_secret` of the target `vault_endpoint`.
+- When communicating with remote `ip_vault` instances, `simply_ip_sync` acts as a client and MUST generate valid `CANONICAL_V1` HMAC signatures (`X-API-Key`, `X-Timestamp`, `X-Signature-256`) using the decrypted `api_key` (legacy plaintext accepted via `open_legacy_or_sealed`) and decrypted `signing_secret` of the target `vault_endpoint`.
 
 #### IP Extraction & Trusted Proxies
 - Respect `X-Forwarded-For` / `X-Real-IP` **only** when TCP peer is in `TRUSTED_PROXIES`.
@@ -359,7 +359,8 @@ change and audited whenever a new migration is added:
   It boots the real compiled binary (not the in-process router) against an isolated temp database
   and port, drives it with hand-signed `curl` requests, and is the only gate that proves actual
   multi-vault delivery over a real socket and a clean process shutdown on `SIGTERM`. It enforces
-  `cargo audit --deny warnings` against the committed lockfile before building.
+  `cargo audit --deny warnings` against a freshly generated lockfile (since `Cargo.lock` is
+  gitignored) before building.
 - **CI/CD Enforcement**: Automated testing is a mandatory prerequisite for deployments. In GitHub
   Actions, all `push` and `pull_request` events to `master` execute the 4-stage STDD pipeline in
   `.github/workflows/ci.yml` (static/lint/unit + integration + `cargo audit --deny warnings`,

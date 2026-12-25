@@ -97,7 +97,10 @@ authentication error against the *vault* rather than a local misconfiguration.
 
 ### `src/config.rs` — environment parsing and client-address resolution
 
-`resolve_client_ip` (right-to-left `X-Forwarded-For` walk, trusted-peer gated), `normalize_ip`,
+`get_secret_or_env` (reads `<VAR>_FILE`, `/run/secrets/<var_lowercase>`, or `<VAR>`, failing
+closed with `SecretFileError` whenever `<VAR>_FILE` is explicitly set and non-empty but missing,
+unreadable, or empty after trimming, whenever `/run/secrets/<var_lowercase>` exists with a
+non-`NotFound` error or is empty, or whenever `<VAR>` contains non-UTF-8 bytes), `resolve_client_ip` (right-to-left `X-Forwarded-For` walk, trusted-peer gated), `normalize_ip`,
 `resolve_bind_addr`, `validate_initial_master_key`, `max_body_bytes`, `outbound_http_timeout`,
 `max_decompressed_bytes` (decompression-bomb ceiling, shared by `jobs::decompress`'s two
 independent expansion points). `TRUSTED_PROXIES` and `INITIAL_MASTER_KEY` are security boundaries
@@ -322,7 +325,8 @@ suites mint keys directly against the database.
   `guard_rotation_allowed` (§5), `guard_manage_keys`.
 - **`health.rs`** — `health_check`/`readiness_check`. Mounted outside `/api` and outside
   `auth_middleware` in `lib.rs`. `readiness_check` deliberately proves the database is live with an
-  ordinary typed query (`ApiKey::find().count()`), not a raw `SELECT 1` — this is the one
+  ordinary bounded single-column query (`ApiKey::find().select_only().column(api_key::Column::Id).limit(1)`),
+  not a raw `SELECT 1` or unbounded `COUNT(*)` — this is the one
   unauthenticated route in the service, so it is the one place a raw-SQL exemption would be least
   defensible, and `tests/source_hygiene.rs`'s raw-SQL scanner would flag it if it ever regressed.
 - **`keys.rs`** — identity (`get_me`), key CRUD, rotation, cascade deletion with §6 pre-flight
@@ -429,7 +433,7 @@ is the STDD v1.3.0 black-box acceptance harness covering `REQ-001`..`REQ-015` ac
 SSRF/encryption-canary boots, and headless Chromium CDP UI checks.
 
 `scripts/pre_push.sh` runs `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test --locked`, `cargo audit --deny warnings`, bash/Python syntax validation, and
+`cargo test`, `cargo audit --deny warnings`, bash/Python syntax validation, and
 `scripts/verify_req_traceability.sh`.
 
 `scripts/test_e2e.sh` (repository root, not under `tests/`) is the complementary E2E gate:

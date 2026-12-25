@@ -215,7 +215,7 @@ Credentials (`api_key`, `signing_secret`) are **never** returned in any response
 | :--- | :--- | :--- | :--- |
 | `name` | string | yes | Must be unique |
 | `target_url` | string | yes | |
-| `api_key` | string | yes | Plaintext; this service sends it as `X-API-Key` to the remote vault |
+| `api_key` | string | yes | Sealed at rest (XChaCha20-Poly1305) immediately on write; opened and sent as `X-API-Key` to the remote vault (legacy plaintext opened via `open_legacy_or_sealed`) |
 | `signing_secret` | string | yes | Sealed at rest (XChaCha20-Poly1305) immediately on write |
 | `description` | string \| null | no | |
 
@@ -225,7 +225,7 @@ Credentials (`api_key`, `signing_secret`) are **never** returned in any response
 | :--- | :--- |
 | `name` | string \| omitted |
 | `target_url` | string \| omitted |
-| `api_key` | string \| omitted |
+| `api_key` | string \| omitted (re-sealed on write) |
 | `signing_secret` | string \| omitted (re-sealed on write) |
 | `description` | string \| omitted |
 
