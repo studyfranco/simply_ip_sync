@@ -1455,6 +1455,49 @@ fn frontend_has_no_external_assets_or_svg_data_uris() {
     }
 }
 
+fn inline_style_violations<'a>(source: &'a str, extension: &str) -> Vec<&'a str> {
+    static STYLE_ATTR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bstyle\s*="));
+    static STYLE_PROP: LazyLock<Regex> = LazyLock::new(|| regex(r"\.style\."));
+
+    let mut violations: Vec<_> = STYLE_ATTR.find_iter(source).map(|m| m.as_str()).collect();
+    if extension == "js" {
+        violations.extend(STYLE_PROP.find_iter(source).map(|m| m.as_str()));
+    }
+    violations
+}
+
+#[test]
+fn frontend_has_no_inline_styles() {
+    for path in files_under("static", true) {
+        if let Some(extension @ ("html" | "js")) = path.extension().and_then(|ext| ext.to_str()) {
+            let source = read(path.to_str().expect("UTF-8 path"));
+            let violations = inline_style_violations(&source, extension);
+            assert_eq!(
+                violations,
+                [] as [&str; 0],
+                "{}: forbidden inline styles (violates strict CSP style-src 'self'): {violations:?}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn inline_style_check_rejects_html_and_js_styles() {
+    assert_eq!(
+        inline_style_violations(r#"<div style="display:flex"></div>"#, "html"),
+        vec!["style="]
+    );
+    assert_eq!(
+        inline_style_violations(r#"el.style.display = "none";"#, "js"),
+        vec![".style."]
+    );
+    assert_eq!(
+        inline_style_violations(r#"<div class="hidden"></div>"#, "html"),
+        [] as [&str; 0]
+    );
+}
+
 #[test]
 fn offline_asset_check_rejects_external_resources_and_svg_data() {
     for (extension, source) in [

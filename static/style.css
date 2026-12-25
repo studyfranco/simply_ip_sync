@@ -1157,4 +1157,32 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
     cursor: pointer;
 }
 
+.key-reveal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.key-reveal-copy {
+    padding: 0.2rem 0.5rem;
+    font-size: 0.75rem;
+}
+
+.form-group-full {
+    flex: 1 1 100%;
+}
+
+.checkbox-container-main {
+    display: inline-flex;
+    padding-left: 0;
+    color: var(--text-main);
+    font-size: 0.88rem;
+    font-weight: 500;
+}
+
+.checkbox-container-main input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+}
+
 

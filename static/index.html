@@ -238,16 +238,16 @@
       <p class="subtitle">Copy both values now — the signing secret cannot be retrieved or displayed again.</p>
       <div class="key-reveal" id="secret-reveal-box">
         <div id="secret-reveal-key-row">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="key-reveal-header">
             <span class="key-reveal-label">API Key:</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-secret-key" style="padding:0.2rem 0.5rem;font-size:0.75rem;">Copy</button>
+            <button type="button" class="btn btn-secondary btn-sm key-reveal-copy" id="btn-copy-secret-key">Copy</button>
           </div>
           <code id="secret-reveal-key-val" class="key-reveal-value"></code>
         </div>
         <div id="secret-reveal-secret-row" class="mt-2">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="key-reveal-header">
             <span class="key-reveal-label">Signing Secret:</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-secret-val" style="padding:0.2rem 0.5rem;font-size:0.75rem;">Copy</button>
+            <button type="button" class="btn btn-secondary btn-sm key-reveal-copy" id="btn-copy-secret-val">Copy</button>
           </div>
           <code id="secret-reveal-secret-val" class="key-reveal-value"></code>
         </div>

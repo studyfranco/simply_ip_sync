@@ -728,9 +728,9 @@ function showGroupForm(existing, vaults) {
           <option value="false" ${existing?.is_active === false ? "selected" : ""}>false</option>
         </select>
       </label>
-      <div class="form-group form-group-grow" style="flex:1 1 100%;">
-        <label class="checkbox-container" style="display:inline-flex;align-items:center;gap:0.5rem;padding-left:0;cursor:pointer;color:var(--text-main);font-size:0.88rem;font-weight:500;">
-          <input type="checkbox" name="skip_bogon_filtering" ${existing?.skip_bogon_filtering ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
+      <div class="form-group form-group-grow form-group-full">
+        <label class="checkbox-container checkbox-container-main">
+          <input type="checkbox" name="skip_bogon_filtering" ${existing?.skip_bogon_filtering ? "checked" : ""}>
           <span>Bypass Bogon &amp; Private IP Filtering</span>
         </label>
         <small class="field-hint">Off by default: loopback/private/link-local/other reserved addresses are stripped from this group's aggregated feed content before push. Turn on only for a group deliberately ingesting internal/lab address space. A child feed can override this individually.</small>
@@ -966,7 +966,7 @@ function showFeedForm(group, existing, vaults) {
         <textarea class="input-field" name="parser_config_json">${escapeHtml(rest)}</textarea>
         <small class="field-hint">${JSON_PATH_EXAMPLE_HINT}</small>
       </div>
-      <div class="form-group" id="feed-max-age-group" style="display:none">
+      <div class="form-group hidden" id="feed-max-age-group">
         <label>Max Age (Days)</label>
         <input class="input-field" type="number" min="1" step="1" name="max_age_days" value="${existing?.max_age_days ?? ""}">
         <small class="field-hint">Discards entries whose last_seen_at is older than this many days. Only takes effect with a last_seen_at/timestamp selector configured above.</small>
@@ -990,9 +990,9 @@ function showFeedForm(group, existing, vaults) {
   // type change, since typing the selector in is what makes the field relevant.
   function syncReactiveFieldVisibility() {
     const isJsonPath = document.getElementById("feed-parser-type").value === "JSON_PATH";
-    document.getElementById("feed-parser-config-group").style.display = isJsonPath ? "" : "none";
+    document.getElementById("feed-parser-config-group").classList.toggle("hidden", !isJsonPath);
     const configText = document.querySelector('#feed-form [name="parser_config_json"]').value;
-    document.getElementById("feed-max-age-group").style.display = isJsonPath && hasLastSeenAtSelector(configText) ? "" : "none";
+    document.getElementById("feed-max-age-group").classList.toggle("hidden", !(isJsonPath && hasLastSeenAtSelector(configText)));
   }
   document.getElementById("feed-parser-type").addEventListener("change", syncReactiveFieldVisibility);
   document.querySelector('#feed-form [name="parser_config_json"]').addEventListener("input", syncReactiveFieldVisibility);

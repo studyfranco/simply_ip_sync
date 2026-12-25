@@ -879,3 +879,66 @@ async fn vault_client_refuses_redirects_on_post_batch_and_get_ips_delta() {
         "vault client must never follow redirects"
     );
 }
+
+#[tokio::test]
+async fn security_headers_are_set_on_all_responses() {
+    const EXPECTED_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
+img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; \
+frame-ancestors 'none'";
+
+    let (_conn, state, _master) = common::setup().await;
+    let app = simply_ip_sync::create_app(state);
+
+    for (uri, expected_status) in [
+        ("/health", StatusCode::OK),
+        ("/api/auth/me", StatusCode::UNAUTHORIZED),
+        ("/missing-route", StatusCode::NOT_FOUND),
+    ] {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())
+            .expect("build request");
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                55555,
+            ))));
+
+        let resp = app.clone().oneshot(req).await.expect("response");
+        assert_eq!(
+            resp.status(),
+            expected_status,
+            "unexpected status for {uri}"
+        );
+        let headers = resp.headers();
+        assert_eq!(
+            headers
+                .get(axum::http::header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(EXPECTED_CSP),
+            "missing or mismatched CSP on {uri}"
+        );
+        assert_eq!(
+            headers
+                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "missing or mismatched X-Content-Type-Options on {uri}"
+        );
+        assert_eq!(
+            headers
+                .get(axum::http::header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "missing or mismatched X-Frame-Options on {uri}"
+        );
+        assert_eq!(
+            headers
+                .get(axum::http::header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer"),
+            "missing or mismatched Referrer-Policy on {uri}"
+        );
+    }
+}

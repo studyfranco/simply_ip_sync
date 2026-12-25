@@ -27,13 +27,46 @@ pub mod scheduler;
 pub mod state;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::HeaderValue;
+use axum::http::header::{
+    CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
 use sea_orm::DatabaseConnection;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use state::{AppState, StartupConfigError};
+
+/// Strict Content-Security-Policy matching the bundled zero-build vanilla SPA (no inline scripts,
+/// no inline styles, no external runtime assets, no framing).
+const SECURITY_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
+connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+/// Adds defense-in-depth HTTP security response headers (`Content-Security-Policy`,
+/// `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) to every response if not
+/// already set by an inner handler.
+pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers
+        .entry(CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(SECURITY_CONTENT_SECURITY_POLICY));
+    headers
+        .entry(X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("DENY"));
+    response
+}
 
 /// Maximum accepted request body size, in bytes. Single source of truth referenced by both the
 /// router's `DefaultBodyLimit` and the inbound auth middleware's signed-body buffer cap, so the
@@ -140,6 +173,7 @@ pub fn create_app(state: AppState) -> Router {
         .nest("/api", api_routes)
         .fallback_service(ServeDir::new("static"))
         .layer(DefaultBodyLimit::max(max_request_body_bytes()))
+        .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
