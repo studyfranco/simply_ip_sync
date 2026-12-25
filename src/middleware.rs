@@ -47,8 +47,10 @@ fn validate_timestamp(headers: &axum::http::HeaderMap) -> Result<String, AppErro
     let supplied: i64 = raw
         .parse()
         .map_err(|_| AppError::Unauthorized("Malformed X-Timestamp header".to_owned()))?;
-    let skew = (time::OffsetDateTime::now_utc().unix_timestamp() - supplied).abs();
-    if skew > MAX_TIMESTAMP_SKEW_SECS {
+    let skew = time::OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .abs_diff(supplied);
+    if skew > MAX_TIMESTAMP_SKEW_SECS.unsigned_abs() {
         return Err(AppError::Unauthorized(format!(
             "Request timestamp outside the permitted {MAX_TIMESTAMP_SKEW_SECS}s window"
         )));

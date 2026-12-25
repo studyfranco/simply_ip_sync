@@ -31,7 +31,8 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::HeaderValue;
 use axum::http::header::{
-    CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    X_FRAME_OPTIONS,
 };
 use axum::middleware::Next;
 use axum::response::Response;
@@ -48,9 +49,11 @@ const SECURITY_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src '
 connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Adds defense-in-depth HTTP security response headers (`Content-Security-Policy`,
-/// `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) to every response if not
-/// already set by an inner handler.
+/// `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) to every response, and
+/// `Cache-Control: no-store` to `/api/*` responses, if not already set by an inner handler.
 pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path();
+    let is_api = path == "/api" || path.starts_with("/api/");
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers
@@ -65,6 +68,11 @@ pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Resp
     headers
         .entry(X_FRAME_OPTIONS)
         .or_insert(HeaderValue::from_static("DENY"));
+    if is_api {
+        headers
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
     response
 }
 

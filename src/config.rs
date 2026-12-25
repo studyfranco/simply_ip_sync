@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -30,27 +30,49 @@ pub const INITIAL_MASTER_KEY_ENV: &str = "INITIAL_MASTER_KEY";
 /// buffered/redirected server log — the same reasoning `INITIAL_MASTER_KEY` itself exists for.
 pub const INITIAL_MASTER_SIGNING_SECRET_ENV: &str = "INITIAL_MASTER_SIGNING_SECRET";
 
-/// Failure reading an explicitly configured `<VAR>_FILE` secret file.
+/// Maximum size accepted for a secret file loaded from `<VAR>_FILE` or `/run/secrets/<var>`.
+const MAX_SECRET_FILE_BYTES: u64 = 64 * 1024;
+
+/// Failure reading an explicitly configured `<VAR>_FILE` or `/run/secrets/<var>` secret file.
+///
+/// Raw filesystem paths are intentionally omitted from error payloads and messages so startup logs
+/// never disclose host layout.
 #[derive(Debug, thiserror::Error)]
 pub enum SecretFileError {
-    /// The file referenced by `<VAR>_FILE` could not be read.
-    #[error("failed to read {env_var} at {path}: {source}")]
+    /// The file referenced by `<VAR>_FILE` or `/run/secrets/<var_lowercase>` could not be read.
+    #[error("failed to read {env_var}: {source}")]
     Unreadable {
-        /// Environment variable name holding the secret file path.
+        /// Environment variable name holding the secret file path or secret name.
         env_var: String,
-        /// Configured file path.
-        path: String,
         /// Underlying I/O error.
         source: std::io::Error,
     },
+    /// The target path was not a regular file (e.g. a directory, FIFO, or device).
+    #[error("secret file referenced by {env_var} is not a regular file")]
+    NotRegularFile {
+        /// Environment variable name holding the secret file path or secret name.
+        env_var: String,
+    },
+    /// The secret file exceeded [`MAX_SECRET_FILE_BYTES`].
+    #[error(
+        "secret file referenced by {env_var} exceeds maximum size of {MAX_SECRET_FILE_BYTES} bytes"
+    )]
+    TooLarge {
+        /// Environment variable name holding the secret file path or secret name.
+        env_var: String,
+    },
+    /// The secret file contents were not valid UTF-8.
+    #[error("secret file referenced by {env_var} is not valid UTF-8")]
+    InvalidUtf8 {
+        /// Environment variable name holding the secret file path or secret name.
+        env_var: String,
+    },
     /// The file referenced by `<VAR>_FILE` or `/run/secrets/<var_lowercase>` was empty (or
     /// whitespace-only) after trimming.
-    #[error("secret file referenced by {env_var} at {path} is empty")]
+    #[error("secret file referenced by {env_var} is empty")]
     Empty {
         /// Environment variable name holding the secret file path or secret name.
         env_var: String,
-        /// Configured or default secret file path.
-        path: String,
     },
     /// The environment variable `<VAR>` was set to non-UTF-8 bytes.
     #[error("environment variable {env_var} is not valid UTF-8")]
@@ -60,20 +82,92 @@ pub enum SecretFileError {
     },
 }
 
-fn read_non_empty_secret_file(path: &Path, env_var: &str) -> Result<String, SecretFileError> {
-    let content = std::fs::read_to_string(path).map_err(|source| SecretFileError::Unreadable {
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn open_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    #[cfg(target_arch = "x86_64")]
+    const O_NOFOLLOW: i32 = 0x2_0000;
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW: i32 = 0x8000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x8_0000;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+fn open_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    std::fs::File::open(path)
+}
+
+fn read_non_empty_secret_file(
+    path: &Path,
+    env_var: &str,
+    allow_not_found: bool,
+) -> Result<Option<String>, SecretFileError> {
+    use std::io::Read as _;
+
+    let file = match open_secret_file(path) {
+        Ok(file) => file,
+        Err(source) if allow_not_found && source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(source) => {
+            return Err(SecretFileError::Unreadable {
+                env_var: env_var.to_owned(),
+                source,
+            });
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|source| SecretFileError::Unreadable {
+            env_var: env_var.to_owned(),
+            source,
+        })?;
+    if !meta.is_file() {
+        return Err(SecretFileError::NotRegularFile {
+            env_var: env_var.to_owned(),
+        });
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_SECRET_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| SecretFileError::Unreadable {
+            env_var: env_var.to_owned(),
+            source,
+        })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SECRET_FILE_BYTES {
+        return Err(SecretFileError::TooLarge {
+            env_var: env_var.to_owned(),
+        });
+    }
+
+    let content = String::from_utf8(bytes).map_err(|_| SecretFileError::InvalidUtf8 {
         env_var: env_var.to_owned(),
-        path: path.display().to_string(),
-        source,
     })?;
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Err(SecretFileError::Empty {
             env_var: env_var.to_owned(),
-            path: path.display().to_string(),
         });
     }
-    Ok(trimmed.to_owned())
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn resolve_secret_from<F>(
@@ -94,30 +188,13 @@ where
             None => Some(PathBuf::from(raw_path)),
         };
         if let Some(path) = trimmed_path {
-            return read_non_empty_secret_file(&path, &file_env).map(Some);
+            return read_non_empty_secret_file(&path, &file_env, false);
         }
     }
 
     let default_path = default_dir.join(var_name.to_ascii_lowercase());
-    match std::fs::read_to_string(&default_path) {
-        Ok(content) => {
-            let trimmed_content = content.trim();
-            if trimmed_content.is_empty() {
-                return Err(SecretFileError::Empty {
-                    env_var: var_name.to_owned(),
-                    path: default_path.display().to_string(),
-                });
-            }
-            return Ok(Some(trimmed_content.to_owned()));
-        }
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(SecretFileError::Unreadable {
-                env_var: var_name.to_owned(),
-                path: default_path.display().to_string(),
-                source,
-            });
-        }
+    if let Some(secret) = read_non_empty_secret_file(&default_path, var_name, true)? {
+        return Ok(Some(secret));
     }
 
     match get_env(var_name) {
@@ -856,7 +933,7 @@ pub fn resolve_bind_addr() -> SocketAddr {
         SocketAddr::new(ip, port)
     } else {
         tracing::warn!("BIND_HOST '{host}' is not a valid IP address, defaulting to 0.0.0.0");
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port)
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)
     }
 }
 
@@ -1350,6 +1427,10 @@ mod tests {
 
         assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
         assert!(err.to_string().contains("TEST_SECRET_FILE"), "{err}");
+        assert!(
+            !err.to_string().contains(&missing.display().to_string()),
+            "raw path must not be echoed: {err}"
+        );
     }
 
     #[test]
@@ -1372,6 +1453,10 @@ mod tests {
 
         assert!(matches!(err, SecretFileError::Empty { .. }), "{err:?}");
         assert!(err.to_string().contains("TEST_SECRET_FILE"), "{err}");
+        assert!(
+            !err.to_string().contains(&empty.display().to_string()),
+            "raw path must not be echoed: {err}"
+        );
     }
 
     #[test]
@@ -1384,6 +1469,54 @@ mod tests {
         )
         .expect_err("directory *_FILE must fail closed");
 
+        assert!(
+            matches!(err, SecretFileError::NotRegularFile { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn secret_file_fails_closed_when_too_large_or_invalid_utf8() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let huge = dir.path().join("huge-secret");
+        std::fs::write(&huge, vec![b'a'; (64 * 1024) + 1]).expect("write huge");
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET_FILE").then(|| huge.as_os_str().to_owned()),
+            dir.path(),
+        )
+        .expect_err("oversized *_FILE must fail closed");
+        assert!(matches!(err, SecretFileError::TooLarge { .. }), "{err:?}");
+
+        let bad_utf8 = dir.path().join("bad-utf8-secret");
+        std::fs::write(&bad_utf8, [0xff, 0xfe]).expect("write invalid utf8");
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET_FILE").then(|| bad_utf8.as_os_str().to_owned()),
+            dir.path(),
+        )
+        .expect_err("invalid utf-8 *_FILE must fail closed");
+        assert!(
+            matches!(err, SecretFileError::InvalidUtf8 { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_rejects_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real-secret");
+        let link = dir.path().join("link-secret");
+        std::fs::write(&target, "top-secret").expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let err = resolve_secret_from(
+            "TEST_SECRET",
+            |name| (name == "TEST_SECRET_FILE").then(|| link.as_os_str().to_owned()),
+            dir.path(),
+        )
+        .expect_err("symlink *_FILE must fail closed");
         assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
     }
 
@@ -1484,7 +1617,10 @@ mod tests {
             dir.path(),
         )
         .expect_err("directory at /run/secrets/<var> must fail closed");
-        assert!(matches!(err, SecretFileError::Unreadable { .. }), "{err:?}");
+        assert!(
+            matches!(err, SecretFileError::NotRegularFile { .. }),
+            "{err:?}"
+        );
     }
 
     #[cfg(unix)]

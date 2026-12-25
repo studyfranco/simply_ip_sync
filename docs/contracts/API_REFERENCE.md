@@ -443,7 +443,7 @@ Resource model: `audit_logs` (read-only, Master-only). Handler: `src/api/audit.r
 | `api_key` | string | no | none | Substring match on the acting key name or prefix, or an exact UUID match |
 | `since` | RFC 3339 timestamp | no | none | Inclusive lower timestamp bound |
 | `until` | RFC 3339 timestamp | no | none | Inclusive upper timestamp bound |
-| `limit` | integer | no | `100` | Clamped to a maximum of `1000` |
+| `limit` | integer | no | `100` | Clamped to `1..=500` |
 | `offset` | integer | no | `0` | |
 
 ### Response row shape (`audit_logs.Model`)

@@ -131,6 +131,15 @@ pub enum SecretCipher {
     Sealed(Box<XChaCha20Poly1305>),
 }
 
+impl std::fmt::Debug for SecretCipher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plaintext => f.write_str("SecretCipher::Plaintext"),
+            Self::Sealed(_) => f.write_str("SecretCipher::Sealed(<redacted>)"),
+        }
+    }
+}
+
 impl SecretCipher {
     /// Builds a cipher from `SYNC_ENCRYPTION_KEY`. `Ok(Plaintext)` if unset or empty;
     /// `Err(InvalidKey)` if set but not exactly 64 hex characters.

@@ -113,7 +113,7 @@ pub async fn list_audit_logs(
     }
     let rows = find
         .order_by_desc(timestamp)
-        .limit(std::cmp::min(query.limit.unwrap_or(100), 1000))
+        .limit(query.limit.unwrap_or(100).clamp(1, 500))
         .offset(query.offset.unwrap_or(0))
         .all(&state.db)
         .await?;
