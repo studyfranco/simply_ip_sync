@@ -96,8 +96,14 @@ jobs:
               ;;
           esac
 
-          BASE_URL="${REGISTRY_BASE%/}"
+          REGISTRY_BASE="${REGISTRY_BASE#"${REGISTRY_BASE%%[![:space:]]*}"}"
+          REGISTRY_BASE="${REGISTRY_BASE%"${REGISTRY_BASE##*[![:space:]]}"}"
+          BASE_URL="$REGISTRY_BASE"
           case "$BASE_URL" in
+            "")
+              echo "Empty REGISTRY_HOST/server_url" >&2
+              exit 1
+              ;;
             https://*) ;;
             http://*)
               echo "Refusing cleartext http:// REGISTRY_HOST/server_url for authenticated upload" >&2
@@ -109,19 +115,27 @@ jobs:
               ;;
             *) BASE_URL="https://${BASE_URL}" ;;
           esac
-          [[ "$BASE_URL" =~ ^https://[A-Za-z0-9._:\[\]-]+$ ]] || { echo "Invalid REGISTRY_HOST/server_url" >&2; exit 1; }
+          while [[ "$BASE_URL" == */ ]]; do
+            BASE_URL="${BASE_URL%/}"
+          done
+          if [[ ! "$BASE_URL" =~ ^https://([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]]; then
+            echo "Invalid REGISTRY_HOST/server_url" >&2
+            exit 1
+          fi
 
           PKG_BASE="${BASE_URL}/api/packages/${OWNER}/generic/${REPO}/latest"
           PKG_API="${BASE_URL}/api/v1/packages/${OWNER}/generic/${REPO}"
 
           umask 077
+          AUTH_HEADER_FILE=""
+          RESP_FILE=""
+          trap 'rm -f -- "${AUTH_HEADER_FILE:-}" "${RESP_FILE:-}"' EXIT
           AUTH_HEADER_FILE="$(mktemp)"
           RESP_FILE="$(mktemp)"
-          trap 'rm -f -- "$AUTH_HEADER_FILE" "$RESP_FILE"' EXIT
           chmod 0600 "$AUTH_HEADER_FILE"
           printf 'header = "Authorization: token %s"\n' "$TOKEN" > "$AUTH_HEADER_FILE"
 
-          curl_common=(--proto '=https' --tlsv1.2 --globoff --connect-timeout 10 --retry 3 --retry-delay 2 --retry-connrefused --config "$AUTH_HEADER_FILE")
+          curl_common=(--proto '=https' --proto-redir '=https' --tlsv1.2 --globoff --connect-timeout 10 --retry 3 --retry-delay 2 --retry-connrefused --config "$AUTH_HEADER_FILE")
 
           DEL_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
             -X DELETE "${PKG_API}/latest")"
