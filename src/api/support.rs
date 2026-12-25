@@ -2,6 +2,7 @@
 //! *who* is calling or returns a refusal that depends on the caller — that boundary belongs to
 //! `guards.rs`.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 
 use rand::RngExt;
@@ -11,6 +12,7 @@ use uuid::Uuid;
 
 use crate::entities::{api_key, api_key_sync_permission, audit_log};
 use crate::error::AppError;
+use crate::jobs::JobSummary;
 
 /// `api_key_sync_permissions.resource_type` value for destination groups (the RBAC-managed parent
 /// resource of 1-to-N external feed sources — see `entities::destination_group`'s doc comment).
@@ -107,4 +109,73 @@ pub async fn create_audit_log<C: ConnectionTrait>(
     };
     audit_log::Entity::insert(log).exec(db).await?;
     Ok(())
+}
+
+/// Returns the set of resource IDs of `resource_type` for which `api_key_id` holds a permission row.
+pub async fn permitted_resource_ids<C: ConnectionTrait>(
+    db: &C,
+    api_key_id: Uuid,
+    resource_type: &str,
+) -> Result<HashSet<Uuid>, AppError> {
+    Ok(api_key_sync_permission::Entity::find()
+        .filter(api_key_sync_permission::Column::ApiKeyId.eq(api_key_id))
+        .filter(api_key_sync_permission::Column::ResourceType.eq(resource_type))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|p| p.resource_id)
+        .collect())
+}
+
+/// Returns `true` when `caller` is Master, owns the resource, or holds a permission row on it.
+pub async fn resource_visible_to<C: ConnectionTrait>(
+    db: &C,
+    caller: &api_key::Model,
+    owner_key_id: Option<Uuid>,
+    resource_type: &str,
+    resource_id: Uuid,
+) -> Result<bool, AppError> {
+    Ok(caller.is_master
+        || owner_key_id == Some(caller.id)
+        || find_permission(db, caller.id, resource_type, resource_id)
+            .await?
+            .is_some())
+}
+
+/// Maps a unique-constraint database error to `AppError::Conflict` with the caller's message.
+pub fn map_unique_conflict(err: sea_orm::DbErr, message: impl FnOnce() -> String) -> AppError {
+    if matches!(
+        err.sql_err(),
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+    ) {
+        AppError::Conflict(message())
+    } else {
+        AppError::DbError(err)
+    }
+}
+
+/// Validates a cron expression, returning `AppError::InvalidInput` on failure.
+pub fn validate_cron(cron: &str) -> Result<(), AppError> {
+    crate::scheduler::validate_cron_expression(cron)
+        .map_err(|e| AppError::InvalidInput(format!("invalid cron_schedule: {e}")))
+}
+
+/// Converts a zero-row delete result into `AppError::NotFound`.
+pub fn ensure_deleted(rows_affected: u64) -> Result<(), AppError> {
+    if rows_affected == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// Formats a [`JobSummary`] into the JSON payload returned by manual trigger endpoints.
+#[must_use]
+pub fn job_summary_json(summary: &JobSummary) -> serde_json::Value {
+    serde_json::json!({
+        "status": summary.status,
+        "items_processed": summary.items_processed,
+        "chunks_sent": summary.chunks_sent,
+        "duration_ms": summary.duration_ms,
+        "error_message": summary.error_message,
+    })
 }

@@ -5,12 +5,13 @@ use axum::extract::State;
 use crate::extract::StrictPath;
 use axum::Json;
 use axum::response::IntoResponse;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::support::{
-    RESOURCE_VAULT_ENDPOINT, create_audit_log, find_permission, grant_full_permission,
+    RESOURCE_VAULT_ENDPOINT, create_audit_log, ensure_deleted, find_permission,
+    grant_full_permission, map_unique_conflict, permitted_resource_ids, resource_visible_to,
 };
 use super::{guard_resource_creation, guard_resource_lifecycle, guard_resource_manage};
 use crate::entities::{api_key, vault_endpoint};
@@ -107,18 +108,8 @@ pub async fn list_vault_endpoints(
     let visible: Vec<_> = if caller.is_master {
         all.into_iter().map(VaultEndpointResponse::from).collect()
     } else {
-        let permitted_ids: std::collections::HashSet<Uuid> =
-            crate::entities::api_key_sync_permission::Entity::find()
-                .filter(crate::entities::api_key_sync_permission::Column::ApiKeyId.eq(caller.id))
-                .filter(
-                    crate::entities::api_key_sync_permission::Column::ResourceType
-                        .eq(RESOURCE_VAULT_ENDPOINT),
-                )
-                .all(&state.db)
-                .await?
-                .into_iter()
-                .map(|p| p.resource_id)
-                .collect();
+        let permitted_ids =
+            permitted_resource_ids(&state.db, caller.id, RESOURCE_VAULT_ENDPOINT).await?;
         all.into_iter()
             .filter(|e| e.owner_key_id == Some(caller.id) || permitted_ids.contains(&e.id))
             .map(VaultEndpointResponse::from)
@@ -138,12 +129,15 @@ pub async fn get_vault_endpoint(
         .one(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    let visible = caller.is_master
-        || endpoint.owner_key_id == Some(caller.id)
-        || find_permission(&state.db, caller.id, RESOURCE_VAULT_ENDPOINT, id)
-            .await?
-            .is_some();
-    if !visible {
+    if !resource_visible_to(
+        &state.db,
+        &caller,
+        endpoint.owner_key_id,
+        RESOURCE_VAULT_ENDPOINT,
+        id,
+    )
+    .await?
+    {
         return Err(AppError::NotFound);
     }
     Ok(Json(VaultEndpointResponse::from(endpoint)))
@@ -177,17 +171,9 @@ pub async fn create_vault_endpoint(
         .exec_with_returning(&state.db)
         .await
         .map_err(|e| {
-            if matches!(
-                e.sql_err(),
-                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-            ) {
-                AppError::Conflict(format!(
-                    "a vault endpoint named '{}' already exists",
-                    payload.name
-                ))
-            } else {
-                AppError::DbError(e)
-            }
+            map_unique_conflict(e, || {
+                format!("a vault endpoint named '{}' already exists", payload.name)
+            })
         })?;
 
     grant_full_permission(&state.db, caller.id, RESOURCE_VAULT_ENDPOINT, id).await?;
@@ -270,9 +256,7 @@ pub async fn delete_vault_endpoint(
     let result = vault_endpoint::Entity::delete_by_id(id)
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     create_audit_log(
         &state.db,
         &caller,

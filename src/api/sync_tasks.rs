@@ -11,7 +11,9 @@ use uuid::Uuid;
 
 use super::sources::TargetSpec;
 use super::support::{
-    RESOURCE_SYNC_TASK, create_audit_log, find_permission, grant_full_permission,
+    RESOURCE_SYNC_TASK, create_audit_log, ensure_deleted, find_permission, grant_full_permission,
+    job_summary_json, map_unique_conflict, permitted_resource_ids, resource_visible_to,
+    validate_cron,
 };
 use super::{
     guard_can_sync, guard_resource_creation, guard_resource_lifecycle, guard_resource_manage,
@@ -156,18 +158,6 @@ pub struct UpdateVaultSyncTaskPayload {
     pub targets: Option<Vec<TargetSpec>>,
 }
 
-async fn visible_to(
-    state: &AppState,
-    caller: &api_key::Model,
-    task: &vault_sync_task::Model,
-) -> Result<bool, AppError> {
-    Ok(caller.is_master
-        || task.owner_key_id == Some(caller.id)
-        || find_permission(&state.db, caller.id, RESOURCE_SYNC_TASK, task.id)
-            .await?
-            .is_some())
-}
-
 /// `GET /api/sync-tasks`.
 pub async fn list_vault_sync_tasks(
     State(state): State<AppState>,
@@ -181,18 +171,8 @@ pub async fn list_vault_sync_tasks(
     let visible_tasks: Vec<_> = if caller.is_master {
         all
     } else {
-        let permitted_ids: std::collections::HashSet<Uuid> =
-            crate::entities::api_key_sync_permission::Entity::find()
-                .filter(crate::entities::api_key_sync_permission::Column::ApiKeyId.eq(caller.id))
-                .filter(
-                    crate::entities::api_key_sync_permission::Column::ResourceType
-                        .eq(RESOURCE_SYNC_TASK),
-                )
-                .all(&state.db)
-                .await?
-                .into_iter()
-                .map(|p| p.resource_id)
-                .collect();
+        let permitted_ids =
+            permitted_resource_ids(&state.db, caller.id, RESOURCE_SYNC_TASK).await?;
         all.into_iter()
             .filter(|t| t.owner_key_id == Some(caller.id) || permitted_ids.contains(&t.id))
             .collect()
@@ -241,7 +221,15 @@ pub async fn get_vault_sync_task(
         .one(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !visible_to(&state, &caller, &task).await? {
+    if !resource_visible_to(
+        &state.db,
+        &caller,
+        task.owner_key_id,
+        RESOURCE_SYNC_TASK,
+        task.id,
+    )
+    .await?
+    {
         return Err(AppError::NotFound);
     }
     let targets = load_targets(&state.db, id).await?;
@@ -257,8 +245,7 @@ pub async fn create_vault_sync_task(
     StrictJson(payload): StrictJson<CreateVaultSyncTaskPayload>,
 ) -> Result<impl IntoResponse, AppError> {
     guard_resource_creation(&caller, caller.can_manage_vaults)?;
-    crate::scheduler::validate_cron_expression(&payload.cron_schedule)
-        .map_err(|e| AppError::InvalidInput(format!("invalid cron_schedule: {e}")))?;
+    validate_cron(&payload.cron_schedule)?;
 
     let now = time::OffsetDateTime::now_utc();
     let id = Uuid::new_v4();
@@ -283,17 +270,9 @@ pub async fn create_vault_sync_task(
         .exec_with_returning(&txn)
         .await
         .map_err(|e| {
-            if matches!(
-                e.sql_err(),
-                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-            ) {
-                AppError::Conflict(format!(
-                    "a sync task named '{}' already exists",
-                    payload.name
-                ))
-            } else {
-                AppError::DbError(e)
-            }
+            map_unique_conflict(e, || {
+                format!("a sync task named '{}' already exists", payload.name)
+            })
         })?;
 
     for target in &payload.targets {
@@ -340,8 +319,7 @@ pub async fn update_vault_sync_task(
     guard_resource_manage(&caller, permission.as_ref())?;
 
     if let Some(cron) = &payload.cron_schedule {
-        crate::scheduler::validate_cron_expression(cron)
-            .map_err(|e| AppError::InvalidInput(format!("invalid cron_schedule: {e}")))?;
+        validate_cron(cron)?;
     }
 
     let txn = state.db.begin().await?;
@@ -423,9 +401,7 @@ pub async fn delete_vault_sync_task(
     let result = vault_sync_task::Entity::delete_by_id(id)
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     state.scheduler.remove_task(id);
     create_audit_log(
         &state.db,
@@ -469,13 +445,7 @@ pub async fn trigger_vault_sync_task(
     )
     .await?;
     let summary = crate::jobs::vault_sync::run(&state, id).await?;
-    Ok(Json(serde_json::json!({
-        "status": summary.status,
-        "items_processed": summary.items_processed,
-        "chunks_sent": summary.chunks_sent,
-        "duration_ms": summary.duration_ms,
-        "error_message": summary.error_message,
-    })))
+    Ok(Json(job_summary_json(&summary)))
 }
 
 #[cfg(test)]

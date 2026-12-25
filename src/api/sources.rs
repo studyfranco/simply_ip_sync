@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::support::{
-    RESOURCE_DESTINATION_GROUP, create_audit_log, find_permission, grant_full_permission,
+    RESOURCE_DESTINATION_GROUP, create_audit_log, ensure_deleted, find_permission,
+    grant_full_permission, job_summary_json, map_unique_conflict, permitted_resource_ids,
+    resource_visible_to, validate_cron,
 };
 use super::{
     guard_can_sync, guard_resource_creation, guard_resource_lifecycle, guard_resource_manage,
@@ -238,18 +240,6 @@ fn validate_mode(mode: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn group_visible_to(
-    state: &AppState,
-    caller: &api_key::Model,
-    group: &destination_group::Model,
-) -> Result<bool, AppError> {
-    Ok(caller.is_master
-        || group.owner_key_id == Some(caller.id)
-        || find_permission(&state.db, caller.id, RESOURCE_DESTINATION_GROUP, group.id)
-            .await?
-            .is_some())
-}
-
 /// `GET /api/destination-groups`.
 pub async fn list_destination_groups(
     State(state): State<AppState>,
@@ -263,18 +253,8 @@ pub async fn list_destination_groups(
     let visible_groups: Vec<_> = if caller.is_master {
         all
     } else {
-        let permitted_ids: std::collections::HashSet<Uuid> =
-            crate::entities::api_key_sync_permission::Entity::find()
-                .filter(crate::entities::api_key_sync_permission::Column::ApiKeyId.eq(caller.id))
-                .filter(
-                    crate::entities::api_key_sync_permission::Column::ResourceType
-                        .eq(RESOURCE_DESTINATION_GROUP),
-                )
-                .all(&state.db)
-                .await?
-                .into_iter()
-                .map(|p| p.resource_id)
-                .collect();
+        let permitted_ids =
+            permitted_resource_ids(&state.db, caller.id, RESOURCE_DESTINATION_GROUP).await?;
         all.into_iter()
             .filter(|g| g.owner_key_id == Some(caller.id) || permitted_ids.contains(&g.id))
             .collect()
@@ -337,7 +317,15 @@ pub async fn get_destination_group(
         .one(&state.db)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !group_visible_to(&state, &caller, &group).await? {
+    if !resource_visible_to(
+        &state.db,
+        &caller,
+        group.owner_key_id,
+        RESOURCE_DESTINATION_GROUP,
+        group.id,
+    )
+    .await?
+    {
         return Err(AppError::NotFound);
     }
     let targets = load_targets(&state.db, id).await?;
@@ -354,8 +342,7 @@ pub async fn create_destination_group(
 ) -> Result<impl IntoResponse, AppError> {
     guard_resource_creation(&caller, caller.can_manage_sources)?;
     validate_mode(&payload.mode)?;
-    crate::scheduler::validate_cron_expression(&payload.cron_schedule)
-        .map_err(|e| AppError::InvalidInput(format!("invalid cron_schedule: {e}")))?;
+    validate_cron(&payload.cron_schedule)?;
 
     let now = time::OffsetDateTime::now_utc();
     let id = Uuid::new_v4();
@@ -378,17 +365,12 @@ pub async fn create_destination_group(
         .exec_with_returning(&txn)
         .await
         .map_err(|e| {
-            if matches!(
-                e.sql_err(),
-                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-            ) {
-                AppError::Conflict(format!(
+            map_unique_conflict(e, || {
+                format!(
                     "a destination group named '{}' already exists",
                     payload.name
-                ))
-            } else {
-                AppError::DbError(e)
-            }
+                )
+            })
         })?;
 
     for target in &payload.targets {
@@ -439,8 +421,7 @@ pub async fn update_destination_group(
     guard_resource_manage(&caller, permission.as_ref())?;
 
     if let Some(cron) = &payload.cron_schedule {
-        crate::scheduler::validate_cron_expression(cron)
-            .map_err(|e| AppError::InvalidInput(format!("invalid cron_schedule: {e}")))?;
+        validate_cron(cron)?;
     }
     if let Some(mode) = &payload.mode {
         validate_mode(mode)?;
@@ -525,9 +506,7 @@ pub async fn delete_destination_group(
     let result = destination_group::Entity::delete_by_id(id)
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     state.scheduler.remove_source(id);
     create_audit_log(
         &state.db,
@@ -573,13 +552,7 @@ pub async fn trigger_destination_group(
     )
     .await?;
     let summary = crate::jobs::external_ingestion::run(&state, id).await?;
-    Ok(Json(serde_json::json!({
-        "status": summary.status,
-        "items_processed": summary.items_processed,
-        "chunks_sent": summary.chunks_sent,
-        "duration_ms": summary.duration_ms,
-        "error_message": summary.error_message,
-    })))
+    Ok(Json(job_summary_json(&summary)))
 }
 
 // ── Child feed management ───────────────────────────────────────────────────────────────────
@@ -726,14 +699,9 @@ pub async fn create_feed(
         .exec_with_returning(&state.db)
         .await
         .map_err(|e| {
-            if matches!(
-                e.sql_err(),
-                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-            ) {
-                AppError::Conflict(format!("a feed named '{}' already exists", payload.name))
-            } else {
-                AppError::DbError(e)
-            }
+            map_unique_conflict(e, || {
+                format!("a feed named '{}' already exists", payload.name)
+            })
         })?;
 
     create_audit_log(
@@ -826,9 +794,7 @@ pub async fn delete_feed(
     let result = external_source::Entity::delete_by_id(feed_id)
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     create_audit_log(
         &state.db,
         &caller,

@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::support::{create_audit_log, generate_random_key, hash_key, key_prefix};
+use super::support::{
+    RESOURCE_DESTINATION_GROUP, RESOURCE_SYNC_TASK, RESOURCE_VAULT_ENDPOINT, create_audit_log,
+    ensure_deleted, find_permission, generate_random_key, hash_key, key_prefix,
+};
 use super::{
     guard_delegated_grant, guard_manage_keys, guard_master_immutable, guard_revocation,
     guard_rotation_allowed, guard_scope_elevation,
@@ -301,7 +304,7 @@ async fn collect_subtree(
     let mut frontier = vec![root.id];
     while !frontier.is_empty() {
         let children = api_key::Entity::find()
-            .filter(api_key::Column::ParentKeyId.is_in(frontier.clone()))
+            .filter(api_key::Column::ParentKeyId.is_in(std::mem::take(&mut frontier)))
             .all(db)
             .await?;
         frontier = children.iter().map(|c| c.id).collect();
@@ -384,9 +387,7 @@ pub async fn delete_api_key(
         .filter(api_key::Column::Id.is_in(subtree_ids))
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     create_audit_log(
         &state.db,
         &caller,
@@ -552,23 +553,23 @@ pub async fn grant_key_permission(
             "cannot configure M:N permissions on the Master key (RBAC §5)".to_owned(),
         ));
     }
-    if payload.resource_type != "destination_group"
-        && payload.resource_type != "sync_task"
-        && payload.resource_type != "vault_endpoint"
+    if payload.resource_type != RESOURCE_DESTINATION_GROUP
+        && payload.resource_type != RESOURCE_SYNC_TASK
+        && payload.resource_type != RESOURCE_VAULT_ENDPOINT
     {
         return Err(AppError::InvalidInput(
             "resource_type must be destination_group, sync_task, or vault_endpoint".to_owned(),
         ));
     }
 
-    let caller_permission = super::support::find_permission(
+    let caller_permission = find_permission(
         &state.db,
         caller.id,
         &payload.resource_type,
         payload.resource_id,
     )
     .await?;
-    let existing = super::support::find_permission(
+    let existing = find_permission(
         &state.db,
         target.id,
         &payload.resource_type,
@@ -660,7 +661,7 @@ pub async fn revoke_key_permission(
     if permission.api_key_id != id {
         return Err(AppError::NotFound);
     }
-    let caller_permission = super::support::find_permission(
+    let caller_permission = find_permission(
         &state.db,
         caller.id,
         &permission.resource_type,
@@ -674,9 +675,7 @@ pub async fn revoke_key_permission(
     let result = api_key_sync_permission::Entity::delete_by_id(permission_id)
         .exec(&state.db)
         .await?;
-    if result.rows_affected == 0 {
-        return Err(AppError::NotFound);
-    }
+    ensure_deleted(result.rows_affected)?;
     create_audit_log(
         &state.db,
         &caller,
