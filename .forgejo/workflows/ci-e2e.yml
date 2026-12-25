@@ -1,0 +1,139 @@
+name: CI E2E
+"on":
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        description: Commit SHA validated by Layer 1
+        required: false
+        type: string
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: e2e
+    timeout-minutes: 45
+    env:
+      HEAD_SHA: ${{ inputs.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Download verified release binary from CI Rust
+        shell: bash
+        env:
+          REG_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_BASE: ${{ vars.REGISTRY_HOST || github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          : "${REG_TOKEN:?Missing REGISTRY_TOKEN}"
+          [[ "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository owner" >&2; exit 1; }
+          [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository name" >&2; exit 1; }
+          [[ "$OWNER" != *..* && "$REPO" != *..* ]] || { echo "Invalid path traversal in owner/repo" >&2; exit 1; }
+          case "$REG_TOKEN" in
+            *'"'*|*'\'*|*[[:cntrl:]]*)
+              echo "REGISTRY_TOKEN contains unsupported control or quoting characters" >&2
+              exit 1
+              ;;
+          esac
+
+          REGISTRY_BASE="${REGISTRY_BASE#"${REGISTRY_BASE%%[![:space:]]*}"}"
+          REGISTRY_BASE="${REGISTRY_BASE%"${REGISTRY_BASE##*[![:space:]]}"}"
+          BASE_URL="$REGISTRY_BASE"
+          case "$BASE_URL" in
+            "") echo "Empty REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            https://*) ;;
+            http://*) echo "Refusing cleartext http:// REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            *://*) echo "Unsupported URL scheme in REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            *) BASE_URL="https://${BASE_URL}" ;;
+          esac
+          while [[ "$BASE_URL" == */ ]]; do
+            BASE_URL="${BASE_URL%/}"
+          done
+          if [[ ! "$BASE_URL" =~ ^https://([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]]; then
+            echo "Invalid REGISTRY_HOST/server_url" >&2
+            exit 1
+          fi
+
+          PKG_NAME="${REPO}-ci"
+          PKG_BASE="${BASE_URL}/api/packages/${OWNER}/generic/${PKG_NAME}/latest"
+          mkdir -p .ci-bins
+          umask 077
+          CURL_CFG=""
+          trap 'rm -f -- "${CURL_CFG:-}"' EXIT
+          CURL_CFG="$(mktemp .ci-bins/curl.XXXXXX)"
+          chmod 0600 "$CURL_CFG"
+          printf 'header = "Authorization: token %s"\n' "$REG_TOKEN" > "$CURL_CFG"
+          curl_common=(--proto '=https' --proto-redir '=https' --tlsv1.2 --globoff --connect-timeout 10 --retry 3 --retry-delay 2 --retry-connrefused -K "$CURL_CFG")
+
+          PKG_COMMIT="$(curl -fsS --max-time 30 "${curl_common[@]}" "${PKG_BASE}/commit.txt" | tr -d '[:space:]')"
+          if [[ "${PKG_COMMIT,,}" != "${HEAD_SHA,,}" ]]; then
+            echo "Cached CI binary commit mismatch (got '${PKG_COMMIT}', expected '${HEAD_SHA}')" >&2
+            exit 1
+          fi
+          curl -fsS --max-time 60 "${curl_common[@]}" -o ".ci-bins/${REPO}" "${PKG_BASE}/${REPO}"
+          curl -fsS --max-time 30 "${curl_common[@]}" -o .ci-bins/SHA256SUMS "${PKG_BASE}/SHA256SUMS"
+          (
+            cd .ci-bins
+            grep -E "^[0-9a-fA-F]{64}[ *]+${REPO}$" SHA256SUMS | sha256sum -c -
+          )
+          chmod 0755 ".ci-bins/${REPO}"
+          echo "SIMPLY_IP_SYNC_BINARY=$(realpath ".ci-bins/${REPO}")" >> "$GITHUB_ENV"
+      - name: Run STDD black-box API and UI suite (reusing verified binary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$SIMPLY_IP_SYNC_BINARY"
+          PYTHONDONTWRITEBYTECODE=1 CHROMIUM_NO_SANDBOX=1 python3 -B tests_blackbox/run_blackbox.py --binary "$SIMPLY_IP_SYNC_BINARY"
+      - name: Clean up internal CI binary cache on failure
+        if: failure()
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_BASE: ${{ vars.REGISTRY_HOST || github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          rm -rf .ci-bins
+          if [[ -n "${TOKEN:-}" && "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 0
+            [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 0
+            [[ "$OWNER" != *..* && "$REPO" != *..* ]] || exit 0
+            case "$TOKEN" in
+              *'"'*|*'\'*|*[[:cntrl:]]*) exit 0 ;;
+            esac
+            REGISTRY_BASE="${REGISTRY_BASE#"${REGISTRY_BASE%%[![:space:]]*}"}"
+            REGISTRY_BASE="${REGISTRY_BASE%"${REGISTRY_BASE##*[![:space:]]}"}"
+            BASE_URL="$REGISTRY_BASE"
+            case "$BASE_URL" in
+              https://*) ;;
+              http://*|"") exit 0 ;;
+              *://*) exit 0 ;;
+              *) BASE_URL="https://${BASE_URL}" ;;
+            esac
+            while [[ "$BASE_URL" == */ ]]; do
+              BASE_URL="${BASE_URL%/}"
+            done
+            [[ "$BASE_URL" =~ ^https://([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]] || exit 0
+            PKG_NAME="${REPO}-ci"
+            PKG_BASE="${BASE_URL}/api/packages/${OWNER}/generic/${PKG_NAME}/latest"
+            PKG_API="${BASE_URL}/api/v1/packages/${OWNER}/generic/${PKG_NAME}"
+            umask 077
+            CURL_CFG=""
+            trap 'rm -f -- "${CURL_CFG:-}"' EXIT
+            CURL_CFG="$(mktemp)"
+            chmod 0600 "$CURL_CFG"
+            printf 'header = "Authorization: token %s"\n' "$TOKEN" > "$CURL_CFG"
+            curl_common=(--proto '=https' --proto-redir '=https' --tlsv1.2 --globoff --connect-timeout 10 -K "$CURL_CFG")
+            PKG_COMMIT="$(curl -fsS --max-time 30 "${curl_common[@]}" "${PKG_BASE}/commit.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+            if [[ "${PKG_COMMIT,,}" == "${HEAD_SHA,,}" ]]; then
+              curl -fsS --max-time 30 "${curl_common[@]}" -X DELETE "${PKG_API}/latest" >/dev/null || true
+            fi
+          fi

@@ -1,0 +1,169 @@
+name: CI Rust
+"on": [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: e2e
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f Cargo.lock && cargo generate-lockfile --quiet
+          cargo fetch
+      - name: Clippy, all tests and single release build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --all-targets --offline -- -D warnings
+          test_log="$(mktemp "${TMPDIR:-.}/simply_ip_sync-tests.XXXXXX")"
+          trap 'rm -f -- "$test_log"' EXIT
+          cargo test --offline --all-targets 2>&1 | tee "$test_log"
+          awk '
+            /^test result:/ {
+              seen = 1
+              if ($0 !~ /; 0 failed; 0 ignored;/) bad = 1
+            }
+            END {
+              if (!seen || bad) {
+                print "Expected every Cargo test suite to report 0 failed and 0 ignored" > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' "$test_log"
+          cargo build --release --offline --bins
+      - name: Publish single-version CI binary for Layer 2
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_BASE: ${{ vars.REGISTRY_HOST || github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          : "${TOKEN:?Missing REGISTRY_TOKEN}"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository owner" >&2; exit 1; }
+          [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository name" >&2; exit 1; }
+          [[ "$OWNER" != *..* && "$REPO" != *..* ]] || { echo "Invalid path traversal in owner/repo" >&2; exit 1; }
+          case "$TOKEN" in
+            *'"'*|*'\'*|*[[:cntrl:]]*)
+              echo "REGISTRY_TOKEN contains unsupported control or quoting characters" >&2
+              exit 1
+              ;;
+          esac
+
+          REGISTRY_BASE="${REGISTRY_BASE#"${REGISTRY_BASE%%[![:space:]]*}"}"
+          REGISTRY_BASE="${REGISTRY_BASE%"${REGISTRY_BASE##*[![:space:]]}"}"
+          BASE_URL="$REGISTRY_BASE"
+          case "$BASE_URL" in
+            "") echo "Empty REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            https://*) ;;
+            http://*) echo "Refusing cleartext http:// REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            *://*) echo "Unsupported URL scheme in REGISTRY_HOST/server_url" >&2; exit 1 ;;
+            *) BASE_URL="https://${BASE_URL}" ;;
+          esac
+          while [[ "$BASE_URL" == */ ]]; do
+            BASE_URL="${BASE_URL%/}"
+          done
+          if [[ ! "$BASE_URL" =~ ^https://([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]]; then
+            echo "Invalid REGISTRY_HOST/server_url" >&2
+            exit 1
+          fi
+
+          PKG_NAME="${REPO}-ci"
+          PKG_BASE="${BASE_URL}/api/packages/${OWNER}/generic/${PKG_NAME}/latest"
+          PKG_API="${BASE_URL}/api/v1/packages/${OWNER}/generic/${PKG_NAME}"
+          BIN_PATH="${CARGO_TARGET_DIR:-target}/release/${REPO}"
+          test -x "$BIN_PATH"
+
+          umask 077
+          CURL_CFG=""
+          RESP_FILE=""
+          TMP_COMMIT=""
+          TMP_SUMS=""
+          trap 'rm -f -- "${CURL_CFG:-}" "${RESP_FILE:-}" "${TMP_COMMIT:-}" "${TMP_SUMS:-}"' EXIT
+          CURL_CFG="$(mktemp)"
+          RESP_FILE="$(mktemp)"
+          TMP_COMMIT="$(mktemp)"
+          TMP_SUMS="$(mktemp)"
+          chmod 0600 "$CURL_CFG"
+          printf 'header = "Authorization: token %s"\n' "$TOKEN" > "$CURL_CFG"
+          curl_common=(--proto '=https' --proto-redir '=https' --tlsv1.2 --globoff --connect-timeout 10 --retry 3 --retry-delay 2 --retry-connrefused -K "$CURL_CFG")
+
+          DEL_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
+            -X DELETE "${PKG_API}/latest")"
+          if [[ "$DEL_CODE" != "204" && "$DEL_CODE" != "200" && "$DEL_CODE" != "404" ]]; then
+            echo "Failed to delete previous CI package (HTTP ${DEL_CODE}): $(head -c 512 "$RESP_FILE" | tr -cd '[:print:]\n')" >&2
+            exit 1
+          fi
+
+          printf '%s\n' "$HEAD_SHA" > "$TMP_COMMIT"
+          (
+            cd "${CARGO_TARGET_DIR:-target}/release"
+            sha256sum "${REPO}" > "$TMP_SUMS"
+          )
+
+          curl -fsS --max-time 120 "${curl_common[@]}" -X PUT --upload-file "$BIN_PATH" "${PKG_BASE}/${REPO}"
+          curl -fsS --max-time 30 "${curl_common[@]}" -X PUT --upload-file "$TMP_SUMS" "${PKG_BASE}/SHA256SUMS"
+          curl -fsS --max-time 30 "${curl_common[@]}" -X PUT --upload-file "$TMP_COMMIT" "${PKG_BASE}/commit.txt"
+
+          GET_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
+            -X GET "${PKG_API}/latest")"
+          if [[ "$GET_CODE" != "200" ]]; then
+            echo "Failed to inspect CI package metadata (HTTP ${GET_CODE}): $(head -c 512 "$RESP_FILE" | tr -cd '[:print:]\n')" >&2
+            exit 1
+          fi
+
+          ALREADY_LINKED="$(python3 - "$RESP_FILE" "$OWNER" "$REPO" <<'PY'
+          import json
+          import sys
+
+          resp_file, repo_owner, repo_name = sys.argv[1:4]
+          with open(resp_file, "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          repo = data.get("repository") if isinstance(data, dict) else None
+          if isinstance(repo, dict):
+              name = repo.get("name")
+              owner = repo.get("owner") if isinstance(repo.get("owner"), dict) else {}
+              owner_login = owner.get("login")
+              full_name = repo.get("full_name")
+              if name == repo_name and (owner_login == repo_owner or full_name == f"{repo_owner}/{repo_name}"):
+                  print("true")
+                  raise SystemExit(0)
+
+          print("false")
+          PY
+          )"
+
+          if [[ "$ALREADY_LINKED" == "true" ]]; then
+            echo "Package ${PKG_NAME} already linked to ${OWNER}/${REPO}."
+          else
+            LINK_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
+              -X POST "${PKG_API}/-/link/${REPO}")"
+            if [[ "$LINK_CODE" != "201" && "$LINK_CODE" != "200" && "$LINK_CODE" != "204" && "$LINK_CODE" != "409" ]]; then
+              echo "Failed to link package ${PKG_NAME} to repository (HTTP ${LINK_CODE}): $(head -c 512 "$RESP_FILE" | tr -cd '[:print:]\n')" >&2
+              exit 1
+            fi
+          fi
+      - name: Dispatch Layer 2 (CI E2E) if all peer checks passed
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          API_TOKEN: ${{ github.token }}
+          REG_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          WAIT_CONTEXTS: "CI Web / web (push),CI Fmt / fmt (push),CI Audit / audit (push)"
+          DISPATCH_WORKFLOWS: "ci-e2e.yml"
+          DISPATCH_TARGET_RUN_TITLES: "CI E2E"
+          DISPATCH_REF: master
+        run: node scripts/ci-dispatch.mjs
