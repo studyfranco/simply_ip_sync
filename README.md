@@ -10,29 +10,7 @@ and it replicates delta changes (including tombstones) between vault instances o
 
 ## Architecture overview
 
-```
-                    ┌─────────────────────┐
-  External feed ───▶│  Extensible Parser   │
-  (HTTP/HTTPS)       │  Engine (REGEX_LINE, │
-                    │  JSON_PATH)          │
-                    └──────────┬───────────┘
-                               │ normalized IP/CIDR strings, chunked ≤5,000
-                               ▼
-┌──────────────┐   cron / manual trigger   ┌───────────────────────────┐
-│  Scheduler   │──────────────────────────▶│  POST /api/records/batch  │──▶ simply_ip_vault #1
-│   (croner + │                           │  (mode="upsert", signed   │──▶ simply_ip_vault #2
-│     Tokio)   │                           │   CANONICAL_V1 HMAC)      │──▶ …
-└──────┬───────┘                           └───────────────────────────┘
-       │
-       │ vault_sync_tasks
-       ▼
-┌───────────────────────────┐   GET /api/ips?since=…&include_deleted=true
-│  Inter-Vault Delta Puller │◀──────────────────────────────────────── simply_ip_vault (source)
-└──────────┬─────────────────┘
-           │ delta records + tombstones, chunked ≤5,000
-           ▼
-   POST /api/records/batch (mode="upsert") ──▶ target simply_ip_vault(s)
-```
+![simply_ip_sync architecture overview](docs/assets/architecture.svg)
 
 Every inbound `/api/*` request and every outbound call to a vault endpoint is authenticated with
 an HMAC-SHA256 signature over a `CANONICAL_V1` canonical string (`METHOD\nTARGET\nTIMESTAMP\nRAW_BODY`),

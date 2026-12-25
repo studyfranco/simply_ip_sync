@@ -2,6 +2,8 @@ services:
   simply-ip-sync:
     build: .
     container_name: simply_ip_sync
+    # Rootless runtime: image ships without a hardcoded USER; uncomment and match host UID:GID owning ./data.
+    # user: "1000:1000"
     ports:
       # Loopback-only for local development; in production, reach the admin UI via a reverse proxy on `isolate`.
       - "127.0.0.1:3003:3003"
