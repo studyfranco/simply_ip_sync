@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Dispatch Forgejo workflow(s) once all peer Layer checks/runs are success.
+// Dispatch Forgejo workflow(s) once all expected peer Layer checks/runs are success.
 const {
   GITHUB_SERVER_URL,
   GITHUB_REPOSITORY,
   HEAD_SHA,
+  BEFORE_SHA = '',
   GITHUB_SHA,
   API_TOKEN,
   REG_TOKEN,
   WAIT_CONTEXTS = '',
+  SELF_CONTEXT = '',
+  AUTO_SCOPE = '',
   WAIT_RUN_TITLES = '',
   DISPATCH_WORKFLOWS = '',
   DISPATCH_TARGET_CONTEXTS = '',
@@ -16,7 +19,9 @@ const {
 } = process.env;
 
 const sha = (HEAD_SHA || GITHUB_SHA || '').trim();
+const beforeSha = (BEFORE_SHA || '').trim();
 const waitCtxs = WAIT_CONTEXTS.split(',').map((s) => s.trim()).filter(Boolean);
+const selfCtx = SELF_CONTEXT.trim();
 const waitTitles = WAIT_RUN_TITLES.split(',').map((s) => s.trim()).filter(Boolean);
 const targets = DISPATCH_WORKFLOWS.split(',').map((s) => s.trim()).filter(Boolean);
 const targetCtxs = DISPATCH_TARGET_CONTEXTS.split(',').map((s) => s.trim());
@@ -74,6 +79,56 @@ const ACTIVE_OR_DONE = new Set([
   'waiting', 'pending', 'queued', 'running', 'in_progress', 'success', 'blocked',
 ]);
 
+function matchesRust(file) {
+  return (
+    file.startsWith('src/')
+    || file.startsWith('tests/')
+    || file.startsWith('vendor/')
+    || file === 'Cargo.toml'
+    || file === 'Cargo.lock'
+    || file.startsWith('.cargo/')
+    || file.startsWith('.forgejo/workflows/')
+    || file.startsWith('.github/workflows/')
+    || file.startsWith('scripts/')
+    || /^Dockerfile/.test(file)
+  );
+}
+
+function matchesAudit(file) {
+  return (
+    matchesRust(file)
+    || file.startsWith('tests_blackbox/')
+    || file === 'docs/specs/FEATURES.md'
+  );
+}
+
+function matchesWeb(file) {
+  return (
+    file.startsWith('static/')
+    || file.startsWith('public/')
+    || file.startsWith('frontend/')
+    || /\.(html|css|js)$/.test(file)
+    || file.startsWith('tests_blackbox/')
+    || file.startsWith('.forgejo/workflows/')
+    || file.startsWith('.github/workflows/')
+    || file === 'scripts/check_web.py'
+  );
+}
+
+function extractFilenames(payload) {
+  if (!Array.isArray(payload?.files)) return [];
+  const names = new Set();
+  for (const f of payload.files) {
+    if (typeof f?.filename === 'string' && f.filename.length > 0) {
+      names.add(f.filename);
+    }
+    if (typeof f?.previous_filename === 'string' && f.previous_filename.length > 0) {
+      names.add(f.previous_filename);
+    }
+  }
+  return [...names];
+}
+
 async function fetchJsonWithFallback(url) {
   let lastErr;
   for (const tok of tokens) {
@@ -91,6 +146,53 @@ async function fetchJsonWithFallback(url) {
     }
   }
   throw lastErr || new Error(`Failed GET ${url}`);
+}
+
+async function computeScopedContexts() {
+  let files = [];
+  const hasBeforeRange = (
+    /^[0-9a-f]{40}$/i.test(beforeSha)
+    && !/^0{40}$/.test(beforeSha)
+    && beforeSha.toLowerCase() !== sha.toLowerCase()
+  );
+  if (hasBeforeRange) {
+    try {
+      const compareUrl = `${serverUrl}/api/v1/repos/${GITHUB_REPOSITORY}/compare/${beforeSha}...${sha}`;
+      const diff = await fetchJsonWithFallback(compareUrl);
+      files = extractFilenames(diff);
+    } catch (err) {
+      console.log(`Compare API failed (${err.message}); fail-safe requiring all Layer 1 contexts.`);
+      return { rustNeeded: true, auditNeeded: true, webNeeded: true, required: waitCtxs };
+    }
+  } else {
+    const url = `${serverUrl}/api/v1/repos/${GITHUB_REPOSITORY}/git/commits/${sha}`;
+    const commit = await fetchJsonWithFallback(url);
+    files = extractFilenames(commit);
+  }
+  if (files.length === 0) {
+    console.log('No file list returned for push/commit; fail-safe requiring all Layer 1 contexts.');
+    return { rustNeeded: true, auditNeeded: true, webNeeded: true, required: waitCtxs };
+  }
+  const rustNeeded = files.some(matchesRust);
+  const auditNeeded = files.some(matchesAudit);
+  const webNeeded = files.some(matchesWeb);
+  console.log(`Changed files=${files.length}, rustNeeded=${rustNeeded}, auditNeeded=${auditNeeded}, webNeeded=${webNeeded}`);
+  const required = [];
+  if (rustNeeded) {
+    required.push('CI Rust / rust (push)', 'CI Fmt / fmt (push)');
+  }
+  if (auditNeeded) {
+    required.push('CI Audit / audit (push)');
+  }
+  if (webNeeded) {
+    required.push('CI Web / web (push)');
+  }
+  return {
+    rustNeeded,
+    auditNeeded,
+    webNeeded,
+    required: required.filter((ctx) => ctx !== selfCtx),
+  };
 }
 
 async function fetchRunsByTitle(targetSha, neededTitles) {
@@ -147,10 +249,20 @@ async function dispatchOne(file) {
 }
 
 async function main() {
+  let expectedCtxs = waitCtxs;
+  if (AUTO_SCOPE === '1') {
+    const scoped = await computeScopedContexts();
+    if (!scoped.rustNeeded) {
+      console.log('No Rust/binary paths changed; skipping Layer 2 E2E dispatch (no new CI binary built).');
+      return;
+    }
+    expectedCtxs = scoped.required;
+  }
+
   let byCtx = new Map();
   let byTitle = new Map();
 
-  if (waitCtxs.length > 0 || targetCtxs.some(Boolean)) {
+  if (expectedCtxs.length > 0 || targetCtxs.some(Boolean)) {
     const statusUrl = `${serverUrl}/api/v1/repos/${GITHUB_REPOSITORY}/commits/${sha}/status`;
     const body = await fetchJsonWithFallback(statusUrl);
     byCtx = new Map((body.statuses || []).map((s) => [s.context, (s.status || 'missing').toLowerCase()]));
@@ -159,11 +271,11 @@ async function main() {
     byTitle = await fetchRunsByTitle(sha, [...waitTitles, ...targetTitles]);
   }
 
-  for (const ctx of waitCtxs) {
+  for (const ctx of expectedCtxs) {
     const st = byCtx.get(ctx) || 'missing';
     console.log(`Peer status ${ctx}: ${st}`);
     if (st !== 'success') {
-      console.log('Not all peer checks are success yet; skipping dispatch.');
+      console.log('Not all expected peer checks are success yet; skipping dispatch.');
       return;
     }
   }

@@ -3,8 +3,23 @@ name: CI
 on:
   push:
     branches: [ "master" ]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENT.MD'
+      - 'docs/**'
+      - '!docs/specs/FEATURES.md'
+      - '**/*.svg'
+      - '!static/**/*.svg'
   pull_request:
     branches: [ "master" ]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENT.MD'
+      - 'docs/**'
+      - '!docs/specs/FEATURES.md'
+      - '**/*.svg'
+      - '!static/**/*.svg'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -1,5 +1,20 @@
 name: CI Rust
-"on": [push, pull_request]
+"on":
+  push:
+    paths: &rust_paths
+      - 'src/**'
+      - 'tests/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.forgejo/workflows/**'
+      - '.github/workflows/**'
+      - 'scripts/**'
+      - 'Dockerfile*'
+  pull_request:
+    paths: *rust_paths
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -162,6 +177,9 @@ jobs:
         env:
           API_TOKEN: ${{ github.token }}
           REG_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          AUTO_SCOPE: "1"
+          BEFORE_SHA: ${{ github.event.before }}
+          SELF_CONTEXT: "CI Rust / rust (push)"
           WAIT_CONTEXTS: "CI Web / web (push),CI Fmt / fmt (push),CI Audit / audit (push)"
           DISPATCH_WORKFLOWS: "ci-e2e.yml"
           DISPATCH_TARGET_RUN_TITLES: "CI E2E"

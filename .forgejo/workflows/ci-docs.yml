@@ -1,0 +1,88 @@
+name: CI Docs
+"on":
+  push:
+    paths: &docs_paths
+      - '*.md'
+      - '*.MD'
+      - 'docs/**'
+      - '**/*.svg'
+      - '.forgejo/workflows/ci-docs.yml'
+  pull_request:
+    paths: *docs_paths
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: e2e
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Root Markdown hygiene, internal links and SVG well-formedness
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          root = Path(".").resolve()
+          allowed_root_md = {"README.md", "AGENT.MD"}
+          actual_root_md = {
+              p.name for p in root.iterdir()
+              if (p.is_file() or p.is_symlink()) and p.suffix.lower() == ".md"
+          }
+          extra = sorted(actual_root_md - allowed_root_md)
+          if extra:
+              raise SystemExit(f"Forbidden working markdown files at repo root: {extra}")
+
+          # Check relative links inside durable Markdown files (root README/AGENT + docs/**).
+          link_re = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+          md_files = sorted(
+              p for p in [root / "README.md", root / "AGENT.MD", *root.glob("docs/**/*.md"), *root.glob("docs/**/*.MD")]
+              if p.is_file() and not p.is_symlink()
+          )
+          broken_links = []
+          for md in md_files:
+              in_fence = False
+              for lineno, line in enumerate(md.read_text(encoding="utf-8").splitlines(), 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith("```") or stripped.startswith("~~~"):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  for match in link_re.finditer(line):
+                      target = match.group(1).strip().strip("<>")
+                      if (
+                          not target
+                          or target.startswith("#")
+                          or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target)
+                      ):
+                          continue
+                      rel_path = target.split("#", 1)[0].split("?", 1)[0]
+                      if not rel_path:
+                          continue
+                      resolved = (md.parent / rel_path).resolve()
+                      if not resolved.is_relative_to(root) or not resolved.exists():
+                          broken_links.append(f"{md.relative_to(root)}:{lineno} -> {target}")
+          if broken_links:
+              raise SystemExit("Broken relative Markdown links:\n" + "\n".join(broken_links))
+
+          svg_files = sorted(
+              p for p in root.rglob("*.svg")
+              if not p.is_symlink()
+              and ".git" not in p.parts
+              and "target" not in p.parts
+              and "vendor" not in p.parts
+          )
+          for svg in svg_files:
+              ET.fromstring(svg.read_text(encoding="utf-8"))
+          print(f"ci-docs OK (root_md={sorted(actual_root_md)}, md_checked={len(md_files)}, svgs={len(svg_files)})")
+          PY

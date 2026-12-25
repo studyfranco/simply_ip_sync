@@ -10,8 +10,21 @@ on:
     branches: [ "master" ]
     # Publish semver tags as releases.
     tags: [ 'v*.*.*' ]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENT.MD'
+      - 'docs/**'
+      - '**/*.svg'
+      - '!static/**/*.svg'
   pull_request:
     branches: [ "master" ]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENT.MD'
+      - 'docs/**'
+      - '**/*.svg'
+      - '!static/**/*.svg'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
