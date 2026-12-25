@@ -1,0 +1,145 @@
+name: Forgejo Release Package
+
+on:
+  push:
+    branches: [ "master" ]
+    tags: [ 'v*.*.*' ]
+  pull_request:
+    branches: [ "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Pre-push verification & dependency audit
+    runs-on: e2e
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Verify preinstalled cargo-audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
+
+      - name: Run full pre-push gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/pre_push.sh
+
+      - name: Confirm zero-ignore cargo audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo audit --deny warnings
+
+  build-and-publish:
+    name: Build and publish Forgejo generic package
+    needs: test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: e2e
+    timeout-minutes: 45
+    concurrency:
+      group: forgejo-package-publish-latest
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      HEAD_SHA: ${{ github.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build release binary and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          cargo build --release --bin simply_ip_sync
+          rm -rf dist
+          mkdir -p dist
+          BIN_PATH="${CARGO_TARGET_DIR:-target}/release/simply_ip_sync"
+          test -x "$BIN_PATH"
+          cp "$BIN_PATH" dist/simply_ip_sync
+          chmod 0755 dist/simply_ip_sync
+          (cd dist && sha256sum simply_ip_sync > SHA256SUMS)
+          printf '%s\n' "$HEAD_SHA" > dist/commit.txt
+
+      - name: Publish latest generic package to Forgejo
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_BASE: ${{ vars.REGISTRY_HOST || github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          : "${TOKEN:?Missing REGISTRY_TOKEN}"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid HEAD_SHA: $HEAD_SHA" >&2; exit 1; }
+          [[ "$OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository owner" >&2; exit 1; }
+          [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid repository name" >&2; exit 1; }
+          [[ "$OWNER" != *..* && "$REPO" != *..* ]] || { echo "Invalid path traversal in owner/repo" >&2; exit 1; }
+          case "$TOKEN" in
+            *'"'*|*'\'*|*[[:cntrl:]]*)
+              echo "REGISTRY_TOKEN contains unsupported control or quoting characters" >&2
+              exit 1
+              ;;
+          esac
+
+          BASE_URL="${REGISTRY_BASE%/}"
+          case "$BASE_URL" in
+            https://*) ;;
+            http://*)
+              echo "Refusing cleartext http:// REGISTRY_HOST/server_url for authenticated upload" >&2
+              exit 1
+              ;;
+            *://*)
+              echo "Unsupported URL scheme in REGISTRY_HOST/server_url" >&2
+              exit 1
+              ;;
+            *) BASE_URL="https://${BASE_URL}" ;;
+          esac
+          [[ "$BASE_URL" =~ ^https://[A-Za-z0-9._:\[\]-]+$ ]] || { echo "Invalid REGISTRY_HOST/server_url" >&2; exit 1; }
+
+          PKG_BASE="${BASE_URL}/api/packages/${OWNER}/generic/${REPO}/latest"
+          PKG_API="${BASE_URL}/api/v1/packages/${OWNER}/generic/${REPO}"
+
+          umask 077
+          AUTH_HEADER_FILE="$(mktemp)"
+          RESP_FILE="$(mktemp)"
+          trap 'rm -f -- "$AUTH_HEADER_FILE" "$RESP_FILE"' EXIT
+          chmod 0600 "$AUTH_HEADER_FILE"
+          printf 'header = "Authorization: token %s"\n' "$TOKEN" > "$AUTH_HEADER_FILE"
+
+          curl_common=(--proto '=https' --tlsv1.2 --globoff --connect-timeout 10 --retry 3 --retry-delay 2 --retry-connrefused --config "$AUTH_HEADER_FILE")
+
+          DEL_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
+            -X DELETE "${PKG_API}/latest")"
+          if [[ "$DEL_CODE" != "204" && "$DEL_CODE" != "200" && "$DEL_CODE" != "404" ]]; then
+            echo "Failed to delete previous latest package (HTTP ${DEL_CODE}): $(head -c 512 "$RESP_FILE" | tr -cd '[:print:]\n')" >&2
+            exit 1
+          fi
+
+          curl -fsS --max-time 120 "${curl_common[@]}" -X PUT \
+            --upload-file dist/simply_ip_sync "${PKG_BASE}/simply_ip_sync"
+          curl -fsS --max-time 30 "${curl_common[@]}" -X PUT \
+            --upload-file dist/SHA256SUMS "${PKG_BASE}/SHA256SUMS"
+          curl -fsS --max-time 30 "${curl_common[@]}" -X PUT \
+            --upload-file dist/commit.txt "${PKG_BASE}/commit.txt"
+
+          LINK_CODE="$(curl -sS --max-time 30 "${curl_common[@]}" -o "$RESP_FILE" -w '%{http_code}' \
+            -X POST "${PKG_API}/-/link/${REPO}")"
+          if [[ "$LINK_CODE" != "201" && "$LINK_CODE" != "200" && "$LINK_CODE" != "204" && "$LINK_CODE" != "409" ]]; then
+            echo "Failed to link package to repository (HTTP ${LINK_CODE}): $(head -c 512 "$RESP_FILE" | tr -cd '[:print:]\n')" >&2
+            exit 1
+          fi

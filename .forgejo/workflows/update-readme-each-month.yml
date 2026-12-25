@@ -3,13 +3,18 @@ on:
     - cron: '0 1 15 * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   update-last-update:
     runs-on: common
 
     steps:
       - name: Checkout
-        uses: actions/checkout@main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up git identity
         run: |
@@ -18,6 +23,7 @@ jobs:
 
       - name: Update Last Update date in README
         run: |
+          set -euo pipefail
           TODAY=$(date -u +'%Y-%m-%d')
           awk -v today="$TODAY" '
             /^## Last Update/ { print; getline; print today; next }
@@ -25,8 +31,43 @@ jobs:
           ' README.md > README.tmp && mv README.tmp README.md
 
       - name: Commit changes if needed
+        env:
+          GIT_ACTOR: ${{ github.actor }}
+          GIT_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
+          set -euo pipefail
           TODAY=$(date -u +'%Y-%m-%d')
           git add README.md
-          git commit -m "chore: monthly Last Update set to $TODAY"
-          git push
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: monthly Last Update set to $TODAY"
+            REMOTE_URL="$(git remote get-url origin)"
+            SERVER_PREFIX="${SERVER_URL%/}/"
+            case "$REMOTE_URL" in
+              https://*) ;;
+              *)
+                echo "Refusing non-HTTPS origin URL for authenticated push" >&2
+                exit 1
+                ;;
+            esac
+            case "$REMOTE_URL" in
+              "${SERVER_PREFIX}"*) ;;
+              *)
+                echo "Refusing authenticated push to origin outside github.server_url" >&2
+                exit 1
+                ;;
+            esac
+            : "${GIT_TOKEN:?Missing github.token for push}"
+            umask 077
+            ASKPASS_SCRIPT="$(mktemp)"
+            trap 'rm -f -- "$ASKPASS_SCRIPT"' EXIT
+            chmod 0700 "$ASKPASS_SCRIPT"
+            cat > "$ASKPASS_SCRIPT" <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "$GIT_ACTOR" ;;
+            *Password*) printf '%s\n' "$GIT_TOKEN" ;;
+          esac
+          EOF
+            GIT_ASKPASS="$ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0 git -c http.followRedirects=false push
+          fi

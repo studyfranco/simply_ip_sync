@@ -209,6 +209,9 @@ sections warn and skip without it) `python3`. Run it from the repository root:
 ./scripts/test_e2e.sh
 ```
 
+## Last Update
+2026-12-25
+
 ## License
 
 See [`LICENSE`](LICENSE).

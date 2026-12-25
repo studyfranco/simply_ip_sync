@@ -1,11 +1,10 @@
-version: '3.8'
-
 services:
   simply-ip-sync:
     build: .
     container_name: simply_ip_sync
     ports:
-      - "3003:3003"
+      # Loopback-only for local development; in production, reach the admin UI via a reverse proxy on `isolate`.
+      - "127.0.0.1:3003:3003"
     environment:
       - DATABASE_URL=sqlite://data/simply_ip_sync.db?mode=rwc
       - RUST_LOG=info
@@ -17,6 +16,9 @@ services:
       # - MAX_BODY_SIZE_MIB=
     volumes:
       - ./data:/app/data
+    networks:
+      - isolate
+      - ext
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3003/ready"]
@@ -24,3 +26,8 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
+
+networks:
+  isolate:
+    internal: true
+  ext:

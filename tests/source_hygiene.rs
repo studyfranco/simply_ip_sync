@@ -190,6 +190,13 @@ fn manifest_policy(source: &str) -> Vec<String> {
     {
         violations.push("lints.rust.unsafe_code must be forbid".to_owned());
     }
+    if level(
+        get(&["lints", "rust", "missing_docs", "level"])
+            .or_else(|| get(&["lints", "rust", "missing_docs"])),
+    ) != "warn"
+    {
+        violations.push("lints.rust.missing_docs must be warn".to_owned());
+    }
     for (lint, priority) in [("all", "-2"), ("pedantic", "-1")] {
         if lint_level(lint) != "warn" {
             violations.push(format!("lints.clippy.{lint} must be warn"));
@@ -255,6 +262,7 @@ fn manifest_policy_rejects_drift() {
         edition = '2024' # A comment is not a key.
         [lints.rust]
         unsafe_code = "forbid"
+        missing_docs = "warn"
         [lints.clippy]
         all = { priority = -2, level = 'warn' }
         pedantic = { level = "warn", priority = -1 }
@@ -273,6 +281,11 @@ fn manifest_policy_rejects_drift() {
             "package.rust-version",
         ),
         ("forbid", "warn", "unsafe_code"),
+        (
+            "missing_docs = \"warn\"",
+            "missing_docs = \"allow\"",
+            "missing_docs",
+        ),
         ("level = 'warn'", "level = 'allow'", "clippy.all"),
         ("priority = -2", "priority = 0", "clippy.all"),
         ("priority = -1", "priority = 0", "clippy.pedantic"),
@@ -1533,12 +1546,15 @@ fn dependency_lockfile_and_rust_paths_exclude_removed_crates() {
 
 #[test]
 fn cargo_audit_has_no_advisory_exclusions() {
-    let ignored = regex(r"(?mi)--ignore\s+(?:['\x22])?RUSTSEC-|\bignore\s*=|^\s*ignore\s*:");
+    let ignored = regex(
+        r"(?mi)--ignore(?:-(?:unmaintained|unsound|yanked))?[\s=]+(?:['\x22])?RUSTSEC-|--ignore-(?:unmaintained|unsound|yanked)\b|\bignore\s*=|^\s*ignore\s*:",
+    );
     let paths = [repo_path(".cargo/audit.toml")]
         .into_iter()
         .chain(
             files_under(".github/workflows", true)
                 .into_iter()
+                .chain(files_under(".forgejo/workflows", true))
                 .filter(|path| {
                     matches!(
                         path.extension().and_then(|extension| extension.to_str()),
@@ -1560,6 +1576,162 @@ fn cargo_audit_has_no_advisory_exclusions() {
             path.display()
         );
     }
+}
+
+fn strip_yaml_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev = None;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            prev = Some(ch);
+            continue;
+        }
+        if ch == '\\' && in_double {
+            escaped = true;
+            prev = Some(ch);
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '#' && !in_single && !in_double && prev.is_none_or(char::is_whitespace) {
+            return &raw[..idx];
+        }
+        prev = Some(ch);
+    }
+    raw
+}
+
+fn workflow_action_pin_check(source: &str) -> (Vec<String>, usize) {
+    let uses_line = regex(r"^\s*(?:-\s*(?:\{\s*)?|\{\s*)?uses:\s*([^,}\s]+)");
+    let flow_uses = regex(r"^\s*(?:-\s*)?\{[^}]*,\s*uses:\s*([^,}\s]+)");
+    let pinned_ref = regex(r"^[^@\s]+@[0-9a-f]{40}$");
+    let pinned_docker = regex(r"^docker://[^\s@]+@sha256:[0-9a-f]{64}$");
+    let mut violations = Vec::new();
+    let mut checked = 0;
+    for (index, raw) in source.lines().enumerate() {
+        let cleaned = strip_yaml_comment(raw);
+        let Some(capture) = uses_line
+            .captures(cleaned)
+            .or_else(|| flow_uses.captures(cleaned))
+        else {
+            continue;
+        };
+        checked += 1;
+        let target = capture[1].trim().trim_matches(['\'', '"']);
+        if target.starts_with("./") {
+            continue;
+        }
+        if target.starts_with("docker://") {
+            if !pinned_docker.is_match(target) {
+                violations.push(format!(
+                    "line {}: docker:// action ref must be pinned by sha256 digest: `{target}`",
+                    index + 1
+                ));
+            }
+            continue;
+        }
+        if target.ends_with("@main") {
+            violations.push(format!(
+                "line {}: mutable @main action ref `{target}`",
+                index + 1
+            ));
+        } else if !pinned_ref.is_match(target) {
+            violations.push(format!(
+                "line {}: action ref must be pinned to a 40-hex commit SHA: `{target}`",
+                index + 1
+            ));
+        }
+    }
+    (violations, checked)
+}
+
+#[test]
+fn forgejo_workflows_do_not_use_rust_toolchain_action() {
+    for path in files_under(".forgejo/workflows", true) {
+        if !matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("yml" | "yaml")
+        ) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("read Forgejo workflow");
+        for (index, raw) in source.lines().enumerate() {
+            let cleaned = strip_yaml_comment(raw);
+            assert!(
+                !cleaned.contains("dtolnay/rust-toolchain"),
+                "Forgejo workflow {}:{} must not use dtolnay/rust-toolchain",
+                path.display(),
+                index + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn workflows_pin_actions_to_full_commit_shas() {
+    let workflows: Vec<PathBuf> = files_under(".github/workflows", true)
+        .into_iter()
+        .chain(files_under(".forgejo/workflows", true))
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("yml" | "yaml")
+            )
+        })
+        .collect();
+    assert!(!workflows.is_empty(), "expected CI workflow files");
+    let mut total_checked = 0;
+    for path in workflows {
+        let source = std::fs::read_to_string(&path).expect("read workflow");
+        let (violations, checked) = workflow_action_pin_check(&source);
+        assert!(
+            checked > 0,
+            "workflow {} matched zero uses: lines; parser regression?",
+            path.display()
+        );
+        total_checked += checked;
+        assert_eq!(
+            violations,
+            Vec::<String>::new(),
+            "workflow {} has unpinned actions: {violations:?}",
+            path.display()
+        );
+    }
+    assert!(
+        total_checked >= 24,
+        "expected all workflow uses: checked, got {total_checked}"
+    );
+}
+
+#[test]
+fn workflow_action_pin_check_rejects_unpinned_refs() {
+    let sample = "\
+steps:
+  - name: Checkout
+    uses: actions/checkout@main
+  - uses: dtolnay/rust-toolchain@stable
+  - uses: docker/login-action@v3
+  - { uses: actions/checkout@main }
+  - { name: Multi-key, uses: actions/checkout@main }
+  - uses: docker://alpine:3.20
+  - uses: docker://alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+  - uses: ./local-action
+";
+    let (violations, checked) = workflow_action_pin_check(sample);
+    assert_eq!(checked, 9, "expected all 9 uses: lines matched");
+    assert_eq!(violations.len(), 6, "{violations:?}");
+    assert!(violations[0].contains("@main"), "{violations:?}");
+    assert!(violations[1].contains("40-hex"), "{violations:?}");
+    assert!(violations[2].contains("40-hex"), "{violations:?}");
+    assert!(violations[3].contains("@main"), "{violations:?}");
+    assert!(violations[4].contains("@main"), "{violations:?}");
+    assert!(violations[5].contains("sha256 digest"), "{violations:?}");
 }
 
 fn documented_ip(ip: std::net::IpAddr) -> bool {
