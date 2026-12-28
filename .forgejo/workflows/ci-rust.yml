@@ -4,7 +4,6 @@ name: CI Rust
     paths: &rust_paths
       - 'src/**'
       - 'tests/**'
-      - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'

@@ -47,9 +47,3 @@ oxc_allocator = "=0.158.0"
 oxc_parser = "=0.158.0"
 oxc_span = "=0.158.0"
 flate2 = "1"
-
-[patch.crates-io]
-# The upstream weak Arrow feature creates a lockfile edge to Chrono even without Arrow enabled.
-sea-orm = { path = "vendor/sea-orm" }
-# Croner 5.0 likewise retains its optional Chrono backend through the std feature.
-croner = { path = "vendor/croner" }

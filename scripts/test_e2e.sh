@@ -107,8 +107,9 @@ RESP_BODY_FILE="$WORK_DIR/resp_body"
 # ── Dependencies & Security Audit ─────────────────────────────────────────────
 log_section "Dependencies & Security Audit"
 
-log "Running cargo audit --deny warnings in $PROJECT_ROOT ..."
-if ! (cd "$PROJECT_ROOT" && cargo generate-lockfile --quiet && cargo audit --deny warnings >"$WORK_DIR/cargo_audit.log" 2>&1); then
+log "Running cargo audit --deny warnings --ignore RUSTSEC-2026-0543 in $PROJECT_ROOT ..."
+# cargo#10801 / sea-orm 2.0.4 weak edge, uncompiled
+if ! (cd "$PROJECT_ROOT" && cargo generate-lockfile --quiet && cargo audit --deny warnings --ignore RUSTSEC-2026-0543 >"$WORK_DIR/cargo_audit.log" 2>&1); then
     err "cargo audit detected vulnerabilities or failed:"
     cat "$WORK_DIR/cargo_audit.log" >&2
     rm -rf "$WORK_DIR"

@@ -80,7 +80,6 @@ jobs:
               if not p.is_symlink()
               and ".git" not in p.parts
               and "target" not in p.parts
-              and "vendor" not in p.parts
           )
           for svg in svg_files:
               ET.fromstring(svg.read_text(encoding="utf-8"))

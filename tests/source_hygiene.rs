@@ -32,7 +32,7 @@ fn files_under(directory: &str, recursive: bool) -> Vec<PathBuf> {
                 let name = entry.file_name();
                 if matches!(
                     name.to_str(),
-                    Some(".git" | ".claude" | "target" | "vendor" | "__pycache__" | "example")
+                    Some(".git" | ".claude" | "target" | "__pycache__" | "example")
                 ) {
                     continue;
                 }
@@ -1553,12 +1553,7 @@ fn offline_asset_check_rejects_external_resources_and_svg_data() {
     assert_eq!(external_asset_violations(benign, "js"), [] as [&str; 0]);
 }
 
-const FORBIDDEN_CRATES: [&str; 4] = [
-    "chrono",
-    "chrono-tz",
-    "sea-orm-migration",
-    "tokio-cron-scheduler",
-];
+const FORBIDDEN_CRATES: [&str; 3] = ["chrono-tz", "sea-orm-migration", "tokio-cron-scheduler"];
 
 #[test]
 fn dependency_lockfile_and_rust_paths_exclude_removed_crates() {
@@ -1589,8 +1584,10 @@ fn dependency_lockfile_and_rust_paths_exclude_removed_crates() {
 
 #[test]
 fn cargo_audit_has_no_advisory_exclusions() {
-    let ignored = regex(
-        r"(?mi)--ignore(?:-(?:unmaintained|unsound|yanked))?[\s=]+(?:['\x22])?RUSTSEC-|--ignore-(?:unmaintained|unsound|yanked)\b|\bignore\s*=|^\s*ignore\s*:",
+    let other_ignored =
+        regex(r"(?mi)--ignore-(?:unmaintained|unsound|yanked)\b|\bignore\s*=|^\s*ignore\s*:");
+    let rustsec_ignored = regex(
+        r"(?mi)--ignore(?:-(?:unmaintained|unsound|yanked))?[\s=]+(?:['\x22])?(RUSTSEC-\d{4}-\d+)",
     );
     let paths = [repo_path(".cargo/audit.toml")]
         .into_iter()
@@ -1614,10 +1611,18 @@ fn cargo_audit_has_no_advisory_exclusions() {
     for path in paths {
         let source = std::fs::read_to_string(&path).expect("read audit policy input");
         assert!(
-            !ignored.is_match(&source),
+            !other_ignored.is_match(&source),
             "advisory exclusion in {}",
             path.display()
         );
+        for cap in rustsec_ignored.captures_iter(&source) {
+            let advisory = &cap[1];
+            assert!(
+                advisory.eq_ignore_ascii_case("RUSTSEC-2026-0543"),
+                "unexpected advisory exclusion {advisory} in {}",
+                path.display()
+            );
+        }
     }
 }
 

@@ -83,7 +83,6 @@ function matchesRust(file) {
   return (
     file.startsWith('src/')
     || file.startsWith('tests/')
-    || file.startsWith('vendor/')
     || file === 'Cargo.toml'
     || file === 'Cargo.lock'
     || file.startsWith('.cargo/')
