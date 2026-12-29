@@ -34,27 +34,34 @@ jobs:
         run: |
           set -euo pipefail
           rm -f Cargo.lock && cargo generate-lockfile --quiet
+          [ -f Cargo.lock ] || cargo generate-lockfile --quiet
           check_uncompiled() {
             local label="$1"; shift
-            local err_file out
+            local out err_file err rc
             err_file="$(mktemp)"
-            if out="$(cargo tree --quiet "$@" 2>"$err_file")"; then
-              if [ -n "$out" ]; then
-                echo "ERROR: forbidden crate '$label' detected in compiled dependency graph:" >&2
+            rc=0
+            out="$(CARGO_TERM_COLOR=never "$@" 2>"$err_file")" || rc=$?
+            err="$(cat "$err_file")"
+            rm -f -- "$err_file"
+            if [[ "$rc" -eq 0 ]]; then
+              if [[ -n "$out" ]]; then
+                echo "ERROR: Forbidden dependency '${label}' detected in dependency tree:" >&2
                 printf '%s\n' "$out" >&2
-                rm -f -- "$err_file"
                 exit 1
               fi
-            elif ! grep -q 'did not match any packages' "$err_file"; then
-              echo "ERROR: $label tree check failed unexpectedly:" >&2
-              cat "$err_file" >&2
-              rm -f -- "$err_file"
-              exit 1
+              if [[ "$err" != *"warning: nothing to print."* ]]; then
+                echo "ERROR: Unexpected empty output from '$*' (stderr: $err)" >&2
+                exit 1
+              fi
+            else
+              if [[ "$rc" -ne 101 || "$err" != *"did not match any packages"* ]]; then
+                echo "ERROR: Unexpected '$*' failure (rc=$rc, stderr: $err)" >&2
+                exit 1
+              fi
             fi
-            rm -f -- "$err_file"
           }
-          check_uncompiled chrono --target all -i chrono
-          check_uncompiled arrow --target all -i arrow
+          check_uncompiled chrono cargo tree --prefix none --format '{p}' --target all -i chrono
+          check_uncompiled arrow cargo tree --prefix none --format '{p}' --target all -i arrow
           for banned in chrono-tz sea-orm-migration tokio-cron-scheduler; do
             if tree_out="$(cargo tree -i "$banned" 2>&1)"; then
               echo "ERROR: forbidden crate '$banned' detected in dependency tree:" >&2
@@ -67,7 +74,7 @@ jobs:
             fi
           done
           command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
-          # cargo#10801 / sea-orm 2.0.4 & croner 5.1.3 weak edges, uncompiled
+          # cargo#10801 / sea-orm 2.0.4 weak edge, uncompiled
           cargo audit --deny warnings --ignore RUSTSEC-2026-0543
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m py_compile tests_blackbox/*.py scripts/check_web.py
           ./scripts/verify_req_traceability.sh

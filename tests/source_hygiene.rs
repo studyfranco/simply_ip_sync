@@ -1626,6 +1626,88 @@ fn cargo_audit_has_no_advisory_exclusions() {
     }
 }
 
+#[test]
+fn cargo_tree_uncompiled_guards_are_present_in_all_gates() {
+    let lock_guard = "[ -f Cargo.lock ] || cargo generate-lockfile --quiet";
+    let chrono_guard =
+        "check_uncompiled chrono cargo tree --prefix none --format '{p}' --target all -i chrono";
+    let arrow_guard =
+        "check_uncompiled arrow cargo tree --prefix none --format '{p}' --target all -i arrow";
+    let gate_paths = [
+        ".forgejo/workflows/ci-audit.yml",
+        ".github/workflows/ci.yml",
+        "scripts/pre_push.sh",
+        "scripts/test_e2e.sh",
+    ];
+    for rel in gate_paths {
+        let raw = read(rel);
+        let source: String = raw
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .map(|line| {
+                if std::path::Path::new(rel)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("yml"))
+                {
+                    strip_yaml_comment(line)
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lock_pos = source
+            .find(lock_guard)
+            .unwrap_or_else(|| panic!("missing lockfile guard in {rel}"));
+        let chrono_pos = source
+            .find(chrono_guard)
+            .unwrap_or_else(|| panic!("missing chrono tree guard in {rel}"));
+        let arrow_pos = source
+            .find(arrow_guard)
+            .unwrap_or_else(|| panic!("missing arrow tree guard in {rel}"));
+        let audit_re = regex(r"(?m)^\s*cargo audit --deny warnings --ignore RUSTSEC-2026-0543\b");
+        let audit_pos = audit_re.find(&source).map_or_else(
+            || panic!("missing cargo audit command in {rel}"),
+            |m| m.start(),
+        );
+        assert!(
+            lock_pos < chrono_pos && lock_pos < arrow_pos && lock_pos < audit_pos,
+            "lockfile generation must precede cargo tree and cargo audit in {rel}"
+        );
+        let fn_start = source
+            .find("check_uncompiled()")
+            .unwrap_or_else(|| panic!("missing check_uncompiled() function in {rel}"));
+        let fn_body = &source[fn_start..chrono_pos];
+        assert!(
+            !fn_body.contains("2>&1"),
+            "check_uncompiled() must keep stdout and stderr separate (no 2>&1) in {rel}"
+        );
+        assert!(
+            fn_body.contains("CARGO_TERM_COLOR=never"),
+            "missing CARGO_TERM_COLOR=never in check_uncompiled() in {rel}"
+        );
+        assert!(
+            fn_body.contains("warning: nothing to print."),
+            "missing 'warning: nothing to print.' check in check_uncompiled() in {rel}"
+        );
+        assert!(
+            fn_body.contains("rc\" -ne 101"),
+            "missing exit code 101 check in check_uncompiled() in {rel}"
+        );
+        assert!(
+            fn_body.contains("did not match any packages"),
+            "missing 'did not match any packages' check in check_uncompiled() in {rel}"
+        );
+        if rel == ".github/workflows/ci.yml" {
+            let audit_step_re = regex(r"(?s)- name:\s*Dependency audit\s+shell:\s*bash\b");
+            assert!(
+                audit_step_re.is_match(&source),
+                "Dependency audit step in {rel} must declare 'shell: bash'"
+            );
+        }
+    }
+}
+
 fn strip_yaml_comment(raw: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;

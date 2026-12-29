@@ -178,7 +178,13 @@ async fn text_column_upgrade_preserves_rows_indexes_and_foreign_keys() {
     use simply_ip_sync::migration::{Migrator, MigratorTrait};
 
     let db = db::connect("sqlite::memory:").await.expect("connect");
-    let preceding = u32::try_from(Migrator::migrations().len() - 1).expect("migration count");
+    let preceding = u32::try_from(
+        Migrator::migrations()
+            .iter()
+            .position(|m| m.name() == "m20261119_112000_unify_text_columns")
+            .expect("unify_text_columns migration present"),
+    )
+    .expect("migration count");
     Migrator::up(&db, Some(preceding))
         .await
         .expect("old schema");
@@ -234,7 +240,9 @@ async fn text_column_upgrade_preserves_rows_indexes_and_foreign_keys() {
         );
     }
 
-    Migrator::down(&db, Some(1))
+    let rollback_steps =
+        u32::try_from(Migrator::migrations().len()).expect("migration count") - preceding;
+    Migrator::down(&db, Some(rollback_steps))
         .await
         .expect("roll back text migration");
     assert_column_types(&db, "varchar").await;
@@ -309,7 +317,10 @@ async fn runner_preserves_legacy_ledger_and_applies_only_the_pending_version() {
         "m20261109_000001_add_performance_indexes",
         "m20261110_000001_add_scheduling_and_lookup_indexes",
     ];
-    const PENDING: &str = "m20261119_112000_unify_text_columns";
+    const PENDING: [&str; 2] = [
+        "m20261119_112000_unify_text_columns",
+        "m20261229_000001_normalize_sqlite_rfc3339_z",
+    ];
 
     let db = db::connect("sqlite::memory:").await.expect("connect");
     Migrator::up(&db, Some(7))
@@ -340,7 +351,7 @@ async fn runner_preserves_legacy_ledger_and_applies_only_the_pending_version() {
             .iter()
             .map(simply_ip_sync::migration::Migration::name)
             .collect::<Vec<_>>(),
-        [PENDING]
+        PENDING
     );
     Migrator::up(&db, None).await.expect("apply pending");
     Migrator::up(&db, None).await.expect("idempotent rerun");
@@ -353,7 +364,7 @@ async fn runner_preserves_legacy_ledger_and_applies_only_the_pending_version() {
             .iter()
             .map(simply_ip_sync::migration::Migration::name)
             .collect::<Vec<_>>(),
-        APPLIED.into_iter().chain([PENDING]).collect::<Vec<_>>()
+        APPLIED.into_iter().chain(PENDING).collect::<Vec<_>>()
     );
     assert_eq!(
         scalar_count(

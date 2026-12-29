@@ -107,9 +107,40 @@ RESP_BODY_FILE="$WORK_DIR/resp_body"
 # ── Dependencies & Security Audit ─────────────────────────────────────────────
 log_section "Dependencies & Security Audit"
 
-log "Running cargo audit --deny warnings --ignore RUSTSEC-2026-0543 in $PROJECT_ROOT ..."
+log "Running uncompiled dependency guards and cargo audit --deny warnings --ignore RUSTSEC-2026-0543 in $PROJECT_ROOT ..."
 # cargo#10801 / sea-orm 2.0.4 weak edge, uncompiled
-if ! (cd "$PROJECT_ROOT" && cargo generate-lockfile --quiet && cargo audit --deny warnings --ignore RUSTSEC-2026-0543 >"$WORK_DIR/cargo_audit.log" 2>&1); then
+if ! (
+    cd "$PROJECT_ROOT" || exit 1
+    [ -f Cargo.lock ] || cargo generate-lockfile --quiet || exit 1
+    check_uncompiled() {
+        local label="$1"; shift
+        local out err_file err rc
+        err_file="$(mktemp)"
+        rc=0
+        out="$(CARGO_TERM_COLOR=never "$@" 2>"$err_file")" || rc=$?
+        err="$(cat "$err_file")"
+        rm -f -- "$err_file"
+        if [[ "$rc" -eq 0 ]]; then
+            if [[ -n "$out" ]]; then
+                echo "ERROR: Forbidden dependency '${label}' detected in dependency tree:" >&2
+                printf '%s\n' "$out" >&2
+                exit 1
+            fi
+            if [[ "$err" != *"warning: nothing to print."* ]]; then
+                echo "ERROR: Unexpected empty output from '$*' (stderr: $err)" >&2
+                exit 1
+            fi
+        else
+            if [[ "$rc" -ne 101 || "$err" != *"did not match any packages"* ]]; then
+                echo "ERROR: Unexpected '$*' failure (rc=$rc, stderr: $err)" >&2
+                exit 1
+            fi
+        fi
+    }
+    check_uncompiled chrono cargo tree --prefix none --format '{p}' --target all -i chrono
+    check_uncompiled arrow cargo tree --prefix none --format '{p}' --target all -i arrow
+    cargo audit --deny warnings --ignore RUSTSEC-2026-0543
+) >"$WORK_DIR/cargo_audit.log" 2>&1; then
     err "cargo audit detected vulnerabilities or failed:"
     cat "$WORK_DIR/cargo_audit.log" >&2
     rm -rf "$WORK_DIR"
