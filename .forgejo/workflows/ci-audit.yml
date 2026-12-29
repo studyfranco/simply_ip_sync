@@ -34,7 +34,6 @@ jobs:
         run: |
           set -euo pipefail
           rm -f Cargo.lock && cargo generate-lockfile --quiet
-          [ -f Cargo.lock ] || cargo generate-lockfile --quiet
           check_uncompiled() {
             local label="$1"; shift
             local out err_file err rc

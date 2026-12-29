@@ -1628,7 +1628,10 @@ fn cargo_audit_has_no_advisory_exclusions() {
 
 #[test]
 fn cargo_tree_uncompiled_guards_are_present_in_all_gates() {
-    let lock_guard = "[ -f Cargo.lock ] || cargo generate-lockfile --quiet";
+    let lock_guards = [
+        "[ -f Cargo.lock ] || cargo generate-lockfile --quiet",
+        "rm -f Cargo.lock && cargo generate-lockfile --quiet",
+    ];
     let chrono_guard =
         "check_uncompiled chrono cargo tree --prefix none --format '{p}' --target all -i chrono";
     let arrow_guard =
@@ -1656,8 +1659,10 @@ fn cargo_tree_uncompiled_guards_are_present_in_all_gates() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let lock_pos = source
-            .find(lock_guard)
+        let lock_pos = lock_guards
+            .iter()
+            .filter_map(|guard| source.find(guard))
+            .min()
             .unwrap_or_else(|| panic!("missing lockfile guard in {rel}"));
         let chrono_pos = source
             .find(chrono_guard)
